@@ -1,0 +1,21 @@
+// Resources 100 onward follow SoundCue in tui_sound.h.
+100 RCDATA "assets/audio/boot.wav"
+101 RCDATA "assets/audio/move.wav"
+102 RCDATA "assets/audio/select.wav"
+103 RCDATA "assets/audio/back.wav"
+104 RCDATA "assets/audio/key.wav"
+105 RCDATA "assets/audio/send.wav"
+106 RCDATA "assets/audio/match.wav"
+107 RCDATA "assets/audio/miss.wav"
+108 RCDATA "assets/audio/error.wav"
+109 RCDATA "assets/audio/hint.wav"
+110 RCDATA "assets/audio/win.wav"
+111 RCDATA "assets/audio/lose.wav"
+112 RCDATA "assets/audio/handoff.wav"
+113 RCDATA "assets/audio/unlock.wav"
+114 RCDATA "assets/audio/revive.wav"
+115 RCDATA "assets/audio/exit.wav"
+#ifdef CLASSROOM_MUSIC
+200 RCDATA "build/music_room.wav"
+201 RCDATA "build/music_game.wav"
+#endif

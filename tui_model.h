@@ -1,0 +1,91 @@
+#ifndef HEXGUESS_TUI_MODEL_H
+#define HEXGUESS_TUI_MODEL_H
+
+#include <stdint.h>
+
+#include "game.h"
+#include "tui_sound.h"
+
+typedef enum {
+    V_INTRO, V_HOME, V_DIFFICULTY, V_NAME, V_ROUTE, V_DUEL_INTRO,
+    V_ARENA, V_ROUND, V_HANDOFF, V_DUEL_END, V_CLASSIC, V_CLASSIC_END,
+    V_LEADERS, V_PROFILE, V_HELP, V_TABLE, V_STATUS, V_SETTINGS, V_CONFIRM, V_EXIT
+} View;
+
+typedef enum { MODE_SOLO, MODE_ROUTE, MODE_DUEL, MODE_DECIMAL, MODE_CLASSIC_HEX } Mode;
+typedef enum { ROUTE_READY, ROUTE_CLEARED, ROUTE_FAILED } RouteStage;
+typedef enum { NAME_PROFILE, NAME_PLAYER1, NAME_PLAYER2 } NameStage;
+typedef enum { CONFIRM_EXIT, CONFIRM_ABANDON, CONFIRM_RESTART, CONFIRM_HANDOFF } ConfirmType;
+
+enum Action {
+    A_NONE, A_BACK, A_ADVANCE, A_CANCEL, A_QUIT, A_MENU, A_RESTART, A_REPLAY,
+    A_REVIVE, A_HELP, A_TABLE, A_STATUS, A_SETTINGS, A_CONFIRM, A_GREET,
+    A_MUSIC, A_EFFECTS, A_MOTION, A_VOL_DOWN, A_VOL_UP, A_EASY, A_HARD,
+    A_SUBMIT, A_ERASE, A_CLEAR, A_HINT, A_COMMANDS, A_SCROLL_UP, A_SCROLL_DOWN, A_TABLE_INSERT,
+    A_DIGIT = 100, A_MENU_NUM = 200, A_TAB = 300, A_TABLE_DIGIT = 400
+};
+
+typedef struct { int music, effects, motion, volume; } TuiSettings;
+
+typedef struct {
+    View view;
+    int focus;
+    uint64_t opened_at;
+} BackLink;
+
+typedef struct {
+    int used, exact, won, score, ready, cancelled, previous, pending;
+    char entry[4], secret[4];
+    char log[HISTORY_MAX][4];
+    int log_info[HISTORY_MAX];
+    int count;
+} ClassicRound;
+
+typedef struct {
+    Profile *profile;
+    int *profile_loaded;
+    View view;
+    Mode mode;
+    Difficulty difficulty;
+    int focus, depth, dirty, quitting;
+    BackLink back[5];
+    uint64_t now, opened_at, repaint_at, impact_at, finish_at, greet_at, notice_until, cue_at;
+    SoundScene scene;
+    SoundCue next_cue;
+    TuiSettings settings;
+    int music_on, effects_on, reduced;
+    char notice[192];
+    int notice_warning;
+
+    GameState game;
+    GuessFeedback feedback;
+    int feedback_on, hint_position, reached_end, round_won;
+    int input_length, command_open, command_length;
+    char input[4], command[20], signal[128];
+    int signal_color;
+    RoundResult result;
+    int new_achievements, board_saved;
+
+    int level, revives, total_score, total_attempts, total_hints, total_duplicates, total_seconds;
+    RouteStage route_stage;
+    int duel_turn, duel_won, duel_cancelled;
+    RoundResult duel_result[2];
+    char duel_name[2][NAME_LEN], duel_secret[2][4];
+    NameStage name_stage;
+    char name[NAME_LEN];
+    unsigned high_surrogate;
+
+    ScoreEntry scores[LEADERBOARD_CAPACITY];
+    int score_count, help_tab, table_hex, scroll;
+    ConfirmType confirm;
+    ClassicRound classic;
+    int start_classic;
+} TuiApp;
+
+void tui_draw(const TuiApp *app);
+const char *tui_mode_name(Mode mode);
+const char *tui_player(const TuiApp *app);
+const char *tui_name_default(const TuiApp *app);
+View tui_base_view(const TuiApp *app);
+
+#endif

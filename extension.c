@@ -6,11 +6,8 @@
  * 1. base.c 是学生独立完成并保持原样的基础三项代码。
  * 2. 本文件实现扩展部分：输入校验、位置反馈、历史记录、生命条、
  *    提示道具、重复检测、排除法笔记、难度选择、闯关、双人、多维评分、
- *    段位成就、ASCII 界面、HINT/HELP/TABLE/STATUS/RESTART/MENU 指令和文件排行榜。
- * 3. 编译时单独为 base.c 定义 main=base_original_main，避免入口冲突：
- *        gcc -std=c99 -Dmain=base_original_main -c base.c -o build/base.o
- *        gcc -std=c99 -c extension.c -o build/extension.o
- *        gcc build/base.o build/extension.o -o build/hex_guess.exe
+ *    段位成就、命令行兼容界面和文件排行榜。
+ * 3. 全屏 TUI 通过 game.h 复用这里的游戏规则。使用 build.ps1 编译。
  */
 
 #include <ctype.h>
@@ -20,117 +17,42 @@
 #include <string.h>
 #include <time.h>
 
+#include "game.h"
+#include "classic_bridge.h"
+#include "tui_app.h"
+#include "tui_sound.h"
+
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #endif
 
-#define MAX_ATTEMPTS 8
-#define HARD_MODE_ATTEMPTS 5
-#define HINTS_PER_GAME 2
-#define HISTORY_MAX 8
-#define LEADERBOARD_MAX 5
-#define LEADERBOARD_CAPACITY 64
-#define NAME_LEN 32
-#define MODE_LEN 24
-#define PATH_LEN 512
-#define LINE_LEN 256
-
 #define SAVE_VERSION 1
 
-static const char HEX_POOL[] = "0123456789ABCDEF";
-
-typedef enum {
-    VALID_OK = 0,
-    VALID_LENGTH = 1,
-    VALID_CHAR = 2,
-    VALID_DUPLICATE = 3
-} ValidateResult;
-
-typedef enum {
-    DIFFICULTY_EASY = 0,
-    DIFFICULTY_HARD = 1
-} Difficulty;
-
-typedef struct {
-    int won;
-    int abandoned;
-    int restart_requested;
-    int score;
-    int attempts_used;
-    int hints_used;
-    int duplicates;
-    int seconds;
-    int base_score;
-    int speed_bonus;
-    int chance_bonus;
-    int penalties;
-    int max_attempts;
-    Difficulty difficulty;
-} RoundResult;
-
-typedef struct {
-    char secret[4];
-    char history[HISTORY_MAX][4];
-    char history_marks[HISTORY_MAX][4];
-    int history_exact[HISTORY_MAX];
-    int history_partial[HISTORY_MAX];
-    int history_attempt_no[HISTORY_MAX];
-    int history_count;
-    int attempts_used;
-    Difficulty difficulty;
-    int max_attempts;
-    int max_hints;
-    int hints_left;
-    int hints_used;
-    int hint_revealed[3];
-    int duplicate_count;
-    int excluded[16];
-    time_t start_time;
-} GameState;
-
-enum AchievementBits {
-    ACH_FIRST_WIN = 1 << 0,
-    ACH_SPEED = 1 << 1,
-    ACH_NO_HINT = 1 << 2,
-    ACH_MASTER = 1 << 3,
-    ACH_CHALLENGE = 1 << 4,
-    ACH_DUEL = 1 << 5
-};
-
-#define ACH_COUNT 6
-
-typedef struct {
-    char name[NAME_LEN];
-    int games;
-    int wins;
-    int total_score;
-    int best_score;
-    int achievements;
-} Profile;
-
-typedef struct {
-    char name[NAME_LEN];
-    int score;
-    int attempts;
-    int seconds;
-    int hints;
-    int duplicates;
-    char mode[MODE_LEN];
-} ScoreEntry;
-
-/* 基础部分由 base.c 提供，声明在这里供扩展入口直接调用。 */
-extern void guessSingleNumber(void);
-extern void guessHexNumber(void);
+const char HEX_POOL[] = "0123456789ABCDEF";
 
 static int g_test_checks = 0;
 static int g_test_failures = 0;
+static void (*data_reporter)(const char *);
+
+void game_set_reporter(void (*reporter)(const char *))
+{
+    data_reporter = reporter;
+}
+
+static void report_data_error(const char *format, const char *path)
+{
+    char message[PATH_LEN + 128];
+    snprintf(message, sizeof(message), format, path);
+    if (data_reporter) { data_reporter(message); }
+    else { puts(message); }
+}
 
 /* ------------------------------------------------------------------------- */
 /* 通用输入、字符串和文件路径辅助函数                                         */
 /* ------------------------------------------------------------------------- */
 
-static void build_data_path(char *out, size_t out_size, const char *filename)
+void build_data_path(char *out, size_t out_size, const char *filename)
 {
     const char *dir = getenv("HEXGUESS_DATA_DIR");
     size_t dir_len;
@@ -221,7 +143,7 @@ static void uppercase_inplace(char *text)
     }
 }
 
-static int string_equal_ignore_case(const char *a, const char *b)
+int string_equal_ignore_case(const char *a, const char *b)
 {
     while (*a != '\0' && *b != '\0') {
         if (toupper((unsigned char)*a) != toupper((unsigned char)*b)) {
@@ -233,7 +155,7 @@ static int string_equal_ignore_case(const char *a, const char *b)
     return *a == '\0' && *b == '\0';
 }
 
-static void copy_clean_name(const char *input, char *output, size_t cap, const char *fallback)
+void copy_clean_name(const char *input, char *output, size_t cap, const char *fallback)
 {
     char temp[LINE_LEN];
     size_t i;
@@ -242,12 +164,25 @@ static void copy_clean_name(const char *input, char *output, size_t cap, const c
     snprintf(temp, sizeof(temp), "%s", input == NULL ? "" : input);
     trim_inplace(temp);
 
-    for (i = 0; temp[i] != '\0' && out_len + 1 < cap; i++) {
+    for (i = 0; temp[i] != '\0' && out_len + 1 < cap;) {
         unsigned char ch = (unsigned char)temp[i];
-        if (ch == '|' || ch == '\n' || ch == '\r' || ch == '\t') {
-            continue;
+        size_t length = 1;
+        size_t j;
+        if (ch == '|' || ch < 32 || ch == 127) { i++; continue; }
+        if (ch >= 0x80) {
+            if (ch >= 0xc2 && ch <= 0xdf) { length = 2; }
+            else if (ch >= 0xe0 && ch <= 0xef) { length = 3; }
+            else if (ch >= 0xf0 && ch <= 0xf4) { length = 4; }
+            else { i++; continue; }
+            for (j = 1; j < length; j++) {
+                if (((unsigned char)temp[i + j] & 0xc0) != 0x80) { break; }
+            }
+            if (j < length) { i++; continue; }
         }
-        output[out_len++] = temp[i];
+        if (length >= cap - out_len) { break; }
+        memcpy(output + out_len, temp + i, length);
+        out_len += length;
+        i += length;
     }
 
     output[out_len] = '\0';
@@ -280,14 +215,47 @@ static int ask_yes_no(const char *prompt)
 
 static void print_rule_line(void)
 {
-    printf("------------------------------------------------------------\n");
+    printf("  +====================================================================+\n");
+}
+
+static void print_section(const char *label)
+{
+    printf("\n[ %s ]\n", label);
+}
+
+static void print_footer(const char *text)
+{
+    printf("  %s\n", text);
+}
+
+static void print_meter(const char *label, int value, int maximum)
+{
+    char meter[25];
+    int filled;
+    int i;
+
+    if (maximum <= 0) {
+        maximum = 1;
+    }
+    if (value < 0) {
+        value = 0;
+    }
+    if (value > maximum) {
+        value = maximum;
+    }
+    filled = value * 20 / maximum;
+    meter[0] = '[';
+    for (i = 0; i < 20; i++) {
+        meter[i + 1] = i < filled ? '#' : '.';
+    }
+    meter[21] = ']';
+    meter[22] = '\0';
+    printf("  %-8s %s %d/%d\n", label, meter, value, maximum);
 }
 
 static void print_title(const char *title)
 {
-    printf("\n============================================================\n");
-    printf("  %s\n", title);
-    printf("============================================================\n");
+    printf("\n=== %s ===\n", title);
 }
 
 static int prompt_difficulty(Difficulty *difficulty_out)
@@ -297,6 +265,11 @@ static int prompt_difficulty(Difficulty *difficulty_out)
     for (;;) {
         int status;
         print_title("选择难度");
+        print_section("DIFFICULTY SELECT");
+        printf("  [01] EASY   :: 8 次机会 / 2 次提示 / 适合熟悉规则\n");
+        printf("  [02] HARD   :: 5 次机会 / 无提示   / 只靠推理\n");
+        printf("  [..] MENU   :: 返回主菜单\n");
+        print_rule_line();
         printf("  1. 简单模式：每局 8 次有效机会，2 次提示\n");
         printf("  2. 困难模式：每局 5 次有效机会，不提供提示\n");
         status = read_input_line("请选择难度 (1/2，直接回车默认简单，输入 MENU 取消): ",
@@ -331,7 +304,7 @@ static int prompt_difficulty(Difficulty *difficulty_out)
     }
 }
 
-static int hex_value(char ch)
+int hex_value(char ch)
 {
     ch = (char)toupper((unsigned char)ch);
     if (ch >= '0' && ch <= '9') {
@@ -348,27 +321,27 @@ static char hex_char(int value)
     return HEX_POOL[value & 15];
 }
 
-static const char *difficulty_name(Difficulty difficulty)
+const char *difficulty_name(Difficulty difficulty)
 {
     return difficulty == DIFFICULTY_HARD ? "困难模式" : "简单模式";
 }
 
-static const char *difficulty_short_name(Difficulty difficulty)
+const char *difficulty_short_name(Difficulty difficulty)
 {
     return difficulty == DIFFICULTY_HARD ? "困难" : "简单";
 }
 
-static int difficulty_max_attempts(Difficulty difficulty)
+int difficulty_max_attempts(Difficulty difficulty)
 {
     return difficulty == DIFFICULTY_HARD ? HARD_MODE_ATTEMPTS : MAX_ATTEMPTS;
 }
 
-static int difficulty_max_hints(Difficulty difficulty)
+int difficulty_max_hints(Difficulty difficulty)
 {
     return difficulty == DIFFICULTY_HARD ? 0 : HINTS_PER_GAME;
 }
 
-static void format_mode_label(char out[MODE_LEN], const char *base, Difficulty difficulty)
+void format_mode_label(char out[MODE_LEN], const char *base, Difficulty difficulty)
 {
     snprintf(out, MODE_LEN, "%s·%s", base, difficulty_short_name(difficulty));
 }
@@ -377,7 +350,7 @@ static void format_mode_label(char out[MODE_LEN], const char *base, Difficulty d
 /* 密码生成、输入校验、比较与提示                                            */
 /* ------------------------------------------------------------------------- */
 
-static void generate_secret(char out[4])
+void generate_secret(char out[4])
 {
     int used[16];
     int count = 0;
@@ -397,7 +370,7 @@ static void generate_secret(char out[4])
     out[3] = '\0';
 }
 
-static void game_state_init(GameState *state, Difficulty difficulty)
+void game_state_init(GameState *state, Difficulty difficulty)
 {
     memset(state, 0, sizeof(*state));
     state->difficulty = difficulty;
@@ -509,7 +482,34 @@ static int history_contains(const GameState *state, const char *guess)
     return 0;
 }
 
-static int reveal_next_hint(GameState *state, int *position_out, char *character_out)
+GuessFeedback game_submit_guess(GameState *state, const char *raw)
+{
+    GuessFeedback feedback;
+    memset(&feedback, 0, sizeof(feedback));
+    feedback.validation = validate_guess(raw, feedback.guess);
+    if (feedback.validation != VALID_OK || state->attempts_used >= state->max_attempts) {
+        return feedback;
+    }
+
+    feedback.duplicate = history_contains(state, feedback.guess);
+    evaluate_guess(state->secret, feedback.guess, feedback.marks, &feedback.exact, &feedback.partial);
+    state->attempts_used++;
+    if (feedback.duplicate) {
+        state->duplicate_count++;
+    } else if (state->history_count < HISTORY_MAX) {
+        int index = state->history_count++;
+        memcpy(state->history[index], feedback.guess, sizeof(feedback.guess));
+        memcpy(state->history_marks[index], feedback.marks, sizeof(feedback.marks));
+        state->history_exact[index] = feedback.exact;
+        state->history_partial[index] = feedback.partial;
+        state->history_attempt_no[index] = state->attempts_used;
+    }
+    update_exclusions(state, feedback.guess, feedback.marks);
+    feedback.won = feedback.exact == 3 && !feedback.duplicate;
+    return feedback;
+}
+
+int reveal_next_hint(GameState *state, int *position_out, char *character_out)
 {
     int i;
     if (state->hints_left <= 0 || state->attempts_used >= state->max_attempts) {
@@ -567,7 +567,7 @@ static void format_life_bar(const GameState *state, char *out, size_t out_size)
 /* 评分、段位和界面展示                                                       */
 /* ------------------------------------------------------------------------- */
 
-static RoundResult calculate_round_result(const GameState *state, int won,
+RoundResult calculate_round_result(const GameState *state, int won,
                                           int abandoned, int seconds)
 {
     RoundResult result;
@@ -623,7 +623,7 @@ static RoundResult calculate_round_result(const GameState *state, int won,
     return result;
 }
 
-static const char *rank_for_score(int score)
+const char *rank_for_score(int score)
 {
     if (score >= 140) {
         return "钻石";
@@ -644,6 +644,9 @@ static void print_hex_table(void)
 {
     int i;
     print_title("十六进制 / 十进制 / 二进制对照表");
+    print_section("HEX LOOKUP MATRIX");
+    printf("  [0-9] 数字节点       [A-F] 扩展节点       [BIN] 四位状态码\n");
+    print_rule_line();
     printf("+-----+-----+------+\n");
     printf("| HEX | DEC | BIN  |\n");
     printf("+-----+-----+------+\n");
@@ -652,11 +655,17 @@ static void print_hex_table(void)
                (i >> 3) & 1, (i >> 2) & 1, (i >> 1) & 1, i & 1);
     }
     printf("+-----+-----+------+\n");
+    print_footer("TABLE READY  /  输入 TABLE 可随时打开  /  输入 MENU 返回");
 }
 
 static void print_main_help(void)
 {
     print_title("帮助与规则");
+    print_section("COMMAND DECK");
+    printf("  HELP  规则说明     TABLE  HEX 对照     STATUS  当前档案\n");
+    printf("  MENU  返回主菜单   方向键/鼠标  主菜单导航\n");
+    print_rule_line();
+    print_section("RULE MAP");
     printf("一、基础功能\n");
     printf("  1. 0-9 猜数：电脑生成 0-9，猜错时提示太大或太小，直到猜中。\n");
     printf("  9. 基础十六进制模式：直接运行 base.c 中独立完成的基础功能（2）-（3）。\n");
@@ -694,7 +703,8 @@ static void print_main_help(void)
 
 static void print_game_help(const GameState *state)
 {
-    print_rule_line();
+    print_title("对局帮助 / COMMAND DECK");
+    print_section("LIVE COMMANDS");
     printf("当前难度：%s（每局 %d 次有效机会，%s）\n",
            difficulty_name(state->difficulty), state->max_attempts,
            state->max_hints > 0 ? "可使用提示" : "不提供提示");
@@ -703,21 +713,35 @@ static void print_game_help(const GameState *state)
     printf("          STATUS（状态） | RESTART（重新开始当前局） | MENU（返回主菜单）\n");
     printf("RESTART 放弃当前进度并立即重开同一难度的一局，不计入统计，也不消耗复活币。\n");
     printf("反馈标记：+ 位置正确 | o 字符正确但位置错误 | - 字符不在密码中\n");
-    print_rule_line();
+    print_footer("COMMANDS ONLINE  /  输入密码或指令继续当前对局");
 }
 
 static void print_life_and_pattern(const GameState *state)
 {
     char bar[64];
     char pattern[16];
+    char excluded[32];
+    int excluded_count = 0;
+    int i;
+
     format_life_bar(state, bar, sizeof(bar));
     format_secret_pattern(state, pattern);
+    for (i = 0; i < 16; i++) {
+        if (state->excluded[i]) {
+            excluded[excluded_count++] = hex_char(i);
+        }
+    }
+    excluded[excluded_count] = '\0';
+    print_section("LIVE CORE");
+    print_meter("ATTEMPTS", state->attempts_used, state->max_attempts);
     if (state->max_hints == 0) {
         printf("生命条: %s    当前难度: %s（不提供提示）\n", bar, difficulty_name(state->difficulty));
     } else {
         printf("生命条: %s    提示位置: %s    剩余提示: %d\n",
                bar, pattern, state->hints_left);
     }
+    printf("  CODE MASK: [%s]    EXCLUDED: %s\n", pattern,
+           excluded_count == 0 ? "NONE" : excluded);
 }
 
 static void print_excluded_chars(const GameState *state)
@@ -739,10 +763,12 @@ static void print_history_table(const GameState *state)
 {
     int i;
     if (state->history_count == 0) {
+        print_section("GUESS HISTORY");
         printf("历史记录: 暂无有效猜测。\n");
         return;
     }
 
+    print_section("GUESS HISTORY");
     printf("+------+--------+----------+----------+-------+\n");
     printf("| No.  | Guess  | Exact    | Misplaced| Marks |\n");
     printf("+------+--------+----------+----------+-------+\n");
@@ -767,7 +793,8 @@ static void print_game_status(const GameState *state)
     format_life_bar(state, bar, sizeof(bar));
     format_secret_pattern(state, pattern);
 
-    print_rule_line();
+    print_title("当前对局状态 / LIVE STATUS");
+    print_section("SYSTEM TELEMETRY");
     printf("当前状态\n");
     printf("  当前难度: %s\n", difficulty_name(state->difficulty));
     printf("  已用机会: %d/%d    生命条: %s\n",
@@ -781,21 +808,24 @@ static void print_game_status(const GameState *state)
     printf("  提示位置: %s\n", pattern);
     print_excluded_chars(state);
     print_history_table(state);
-    print_rule_line();
+    print_footer("STATUS LOCKED  /  状态页不会改变对局进度");
 }
 
 static void print_round_summary(const RoundResult *result, const char *secret)
 {
     print_title(result->won ? "本局结果：破译成功" : "本局结果：挑战失败");
+    print_section(result->won ? "DECRYPTION COMPLETE" : "DECRYPTION FAILED");
     printf("正确密码: %s\n", secret);
     printf("难度: %s    有效机会: %d/%d    猜中/用尽前用时: %d 秒\n",
            difficulty_name(result->difficulty), result->attempts_used,
            result->max_attempts, result->seconds);
     printf("提示次数: %d        重复猜测: %d 次\n",
            result->hints_used, result->duplicates);
+    print_meter("USED", result->attempts_used, result->max_attempts);
 
     if (result->won) {
-        printf("\n评分明细\n");
+        print_section("SCORE BREAKDOWN");
+        printf("评分明细\n");
         printf("  基础分      : %d\n", result->base_score);
         printf("  速度分      : %d\n", result->speed_bonus);
         printf("  剩余机会分  : %d\n", result->chance_bonus);
@@ -805,6 +835,8 @@ static void print_round_summary(const RoundResult *result, const char *secret)
         printf("最终得分: 0\n");
         printf("提示：可以输入 HELP 查看规则，下一局继续尝试。\n");
     }
+    print_footer(result->won ? "ROUND COMPLETE  /  成绩可以写入档案与排行榜"
+                                 : "ROUND CLOSED  /  可以重新挑战当前难度");
 }
 /* ------------------------------------------------------------------------- */
 /* 个人统计、段位与成就                                                       */
@@ -886,7 +918,7 @@ static int profile_load(Profile *profile)
     return 1;
 }
 
-static int profile_save(const Profile *profile)
+int profile_save(const Profile *profile)
 {
     char path[PATH_LEN];
     FILE *file;
@@ -895,7 +927,7 @@ static int profile_save(const Profile *profile)
     build_data_path(path, sizeof(path), "profile.txt");
     file = fopen(path, "w");
     if (file == NULL) {
-        printf("警告: 无法写入个人统计文件 %s。\n", path);
+        report_data_error("警告: 无法写入个人统计文件 %s。", path);
         return 0;
     }
 
@@ -911,7 +943,7 @@ static int profile_save(const Profile *profile)
         failed = 1;
     }
     if (failed) {
-        printf("警告: 写入个人统计文件 %s 时发生错误。\n", path);
+        report_data_error("警告: 写入个人统计文件 %s 时发生错误。", path);
         return 0;
     }
     return 1;
@@ -925,6 +957,7 @@ static void print_profile_screen(const Profile *profile)
     int i;
 
     print_title("个人统计与成就");
+    print_section("PLAYER PROFILE");
     printf("玩家名称: %s\n", profile->name);
     printf("总局数  : %d\n", profile->games);
     printf("胜局    : %d    负局: %d    胜率: %d%%\n", profile->wins, losses, win_rate);
@@ -932,10 +965,13 @@ static void print_profile_screen(const Profile *profile)
            profile->total_score, average, profile->best_score);
     if (profile->games > 0) {
         printf("当前段位: %s\n", rank_for_score(profile->best_score));
+        print_meter("WIN RATE", profile->wins, profile->games);
     } else {
         printf("当前段位: 暂无（完成一局后评定）\n");
+        print_meter("WIN RATE", 0, 1);
     }
 
+    print_section("ACHIEVEMENT GRID");
     printf("\n成就列表:\n");
     for (i = 0; i < ACH_COUNT; i++) {
         int unlocked = (profile->achievements & (1 << i)) != 0;
@@ -951,9 +987,10 @@ static void print_profile_screen(const Profile *profile)
         }
         printf("  [%s] %s\n", unlocked ? "已解锁" : "未解锁", name);
     }
+    print_footer("PROFILE SYNCED  /  统计文件会在退出时保存");
 }
 
-static int grant_achievement(Profile *profile, int bit)
+int grant_achievement(Profile *profile, int bit)
 {
     int newly = bit & ~profile->achievements;
     profile->achievements |= bit;
@@ -966,6 +1003,7 @@ static void print_new_achievements(int newly)
     if (newly == 0) {
         return;
     }
+    print_section("ACHIEVEMENT UNLOCKED");
     printf("\n新成就解锁:\n");
     for (i = 0; i < ACH_COUNT; i++) {
         if (newly & (1 << i)) {
@@ -982,7 +1020,7 @@ static void print_new_achievements(int newly)
     }
 }
 
-static int apply_round_to_profile(Profile *profile, const RoundResult *result, int duel_win)
+int apply_round_to_profile(Profile *profile, const RoundResult *result, int duel_win)
 {
     int earned = 0;
     int newly;
@@ -1022,7 +1060,8 @@ static int ensure_profile_name(Profile *profile, int *profile_loaded)
         return 1;
     }
 
-    print_rule_line();
+    print_title("玩家档案初始化");
+    print_section("OPERATOR ID");
     status = read_input_line("首次使用全功能模式，请输入玩家名称（直接回车使用 Player，输入 MENU 取消）:",
                              line, sizeof(line));
     if (status <= 0) {
@@ -1110,7 +1149,7 @@ static int parse_leaderboard_line(char *line, ScoreEntry *entry)
     return 1;
 }
 
-static int leaderboard_load(ScoreEntry entries[], int *count_out)
+int leaderboard_load(ScoreEntry entries[], int *count_out)
 {
     char path[PATH_LEN];
     char line[LINE_LEN];
@@ -1123,7 +1162,7 @@ static int leaderboard_load(ScoreEntry entries[], int *count_out)
     file = fopen(path, "r");
     if (file == NULL) {
         if (errno != ENOENT) {
-            printf("提示: 排行榜文件 %s 当前不可读取，已按空排行榜处理。\n", path);
+            report_data_error("提示: 排行榜文件 %s 当前不可读取，已按空排行榜处理。", path);
         }
         return 0;
     }
@@ -1160,7 +1199,7 @@ static int leaderboard_save(const ScoreEntry entries[], int count)
     build_data_path(path, sizeof(path), "leaderboard.txt");
     file = fopen(path, "w");
     if (file == NULL) {
-        printf("警告: 无法写入排行榜文件 %s，本次成绩未能保存。\n", path);
+        report_data_error("警告: 无法写入排行榜文件 %s，本次成绩未能保存。", path);
         return 0;
     }
 
@@ -1180,13 +1219,13 @@ static int leaderboard_save(const ScoreEntry entries[], int count)
         failed = 1;
     }
     if (failed) {
-        printf("警告: 写入排行榜文件 %s 时发生错误。\n", path);
+        report_data_error("警告: 写入排行榜文件 %s 时发生错误。", path);
         return 0;
     }
     return 1;
 }
 
-static void leaderboard_add(const ScoreEntry *entry)
+int leaderboard_add(const ScoreEntry *entry)
 {
     ScoreEntry entries[LEADERBOARD_CAPACITY + 1];
     int count = 0;
@@ -1207,14 +1246,14 @@ static void leaderboard_add(const ScoreEntry *entry)
             snprintf(entries[i].mode, sizeof(entries[i].mode), "标准模式");
         }
     }
-    leaderboard_save(entries, count);
+    return leaderboard_save(entries, count);
 }
 
-static void leaderboard_add_round(const char *name, const RoundResult *result, const char *mode)
+int leaderboard_add_round(const char *name, const RoundResult *result, const char *mode)
 {
     ScoreEntry entry;
     if (result->abandoned || !result->won || result->score <= 0) {
-        return;
+        return 0;
     }
     memset(&entry, 0, sizeof(entry));
     copy_clean_name(name, entry.name, sizeof(entry.name), "匿名玩家");
@@ -1224,7 +1263,7 @@ static void leaderboard_add_round(const char *name, const RoundResult *result, c
     entry.hints = result->hints_used;
     entry.duplicates = result->duplicates;
     copy_clean_name(mode, entry.mode, sizeof(entry.mode), "标准模式");
-    leaderboard_add(&entry);
+    return leaderboard_add(&entry);
 }
 
 static void leaderboard_show(void)
@@ -1235,8 +1274,12 @@ static void leaderboard_show(void)
 
     leaderboard_load(entries, &count);
     print_title("文件排行榜 TOP 5");
+    print_section("RANKING CORE");
+    printf("  SCORE DESC  /  ATTEMPTS ASC  /  TIME ASC\n");
+    print_rule_line();
     if (count == 0) {
         printf("暂无成绩记录。完成一局全功能模式或闯关模式后会自动记录。\n");
+        print_footer("LEADERBOARD EMPTY  /  完成一局后自动生成记录");
         return;
     }
 
@@ -1250,6 +1293,7 @@ static void leaderboard_show(void)
     }
     printf("+------+----------------------+------------+-------+------+--------+\n");
     printf("排序规则：得分降序，其次有效机会升序，再其次用时升序。\n");
+    print_footer("LEADERBOARD SYNCED  /  TOP 5 RESULTS");
 }
 /* ------------------------------------------------------------------------- */
 /* 单局全功能对局                                                             */
@@ -1262,13 +1306,9 @@ static RoundResult play_expert_round(const char *player_name, const char *title,
     RoundResult result;
     char line[LINE_LEN];
     char token[LINE_LEN];
-    char guess[4];
-    char marks[4];
     int solved = 0;
     int abandoned = 0;
     int restart_requested = 0;
-    int exact = 0;
-    int partial = 0;
     int status;
     int seconds;
     time_t end_time;
@@ -1277,6 +1317,7 @@ static RoundResult play_expert_round(const char *player_name, const char *title,
     generate_secret(state.secret);
 
     print_title(title);
+    print_section("ROUND LOADOUT");
     printf("玩家: %s\n", player_name);
     printf("难度: %s    目标：猜出 3 位且互不重复的十六进制密码，共 %d 次有效机会。\n",
            difficulty_name(difficulty), state.max_attempts);
@@ -1358,11 +1399,11 @@ static RoundResult play_expert_round(const char *player_name, const char *title,
         }
 
         {
-            ValidateResult validation = validate_guess(line, guess);
-            if (validation != VALID_OK) {
-                if (validation == VALID_LENGTH) {
+            GuessFeedback feedback = game_submit_guess(&state, line);
+            if (feedback.validation != VALID_OK) {
+                if (feedback.validation == VALID_LENGTH) {
                     printf("格式错误：密码必须恰好为 3 个字符。\n");
-                } else if (validation == VALID_CHAR) {
+                } else if (feedback.validation == VALID_CHAR) {
                     printf("格式错误：只允许 0-9、A-F（不区分大小写）。\n");
                 } else {
                     printf("格式错误：三个字符不能重复。\n");
@@ -1370,35 +1411,18 @@ static RoundResult play_expert_round(const char *player_name, const char *title,
                 printf("非法输入不消耗机会，也不写入历史记录。\n");
                 continue;
             }
-        }
-
-        {
-            int duplicate = history_contains(&state, guess);
-            evaluate_guess(state.secret, guess, marks, &exact, &partial);
-            state.attempts_used++;
-
-            if (duplicate) {
-                state.duplicate_count++;
-                printf("重复猜测警告：%s 已在历史中出现。\n", guess);
+            if (feedback.duplicate) {
+                printf("重复猜测警告：%s 已在历史中出现。\n", feedback.guess);
                 printf("本次消耗 1 次机会并扣 3 分，不重复写入历史记录。\n");
-            } else if (state.history_count < HISTORY_MAX) {
-                int index = state.history_count;
-                snprintf(state.history[index], sizeof(state.history[index]), "%s", guess);
-                snprintf(state.history_marks[index], sizeof(state.history_marks[index]), "%s", marks);
-                state.history_exact[index] = exact;
-                state.history_partial[index] = partial;
-                state.history_attempt_no[index] = state.attempts_used;
-                state.history_count++;
             }
 
-            update_exclusions(&state, guess, marks);
-
-            printf("反馈：位置正确 %d 个，字符正确但位置错误 %d 个。\n", exact, partial);
-            printf("位置标记：%s（+ 位置正确 / o 位置错误 / - 不在密码中）\n", marks);
+            print_section("FEEDBACK PACKET");
+            printf("反馈：位置正确 %d 个，字符正确但位置错误 %d 个。\n", feedback.exact, feedback.partial);
+            printf("位置标记：%s（+ 位置正确 / o 位置错误 / - 不在密码中）\n", feedback.marks);
             print_history_table(&state);
             print_excluded_chars(&state);
 
-            if (exact == 3 && !duplicate) {
+            if (feedback.won) {
                 solved = 1;
                 printf("\n三个位置全部匹配，密码破译成功！\n");
                 break;
@@ -1463,12 +1487,15 @@ static void play_challenge_mode(Profile *profile, int *profile_loaded)
     }
 
     print_title("闯关模式：连续 3 关");
+    print_section("CHALLENGE ROUTE");
+    printf("  [1] DECODE   [2] DECODE   [3] DECODE   [REVIVE] x1\n");
     printf("规则：当前难度 %s，每关最多 %d 次有效机会，%s。\n",
            difficulty_name(difficulty), difficulty_max_attempts(difficulty),
            difficulty == DIFFICULTY_HARD ? "不提供提示" : "每关 2 次提示");
     printf("三关累计得分，全程拥有 1 枚复活币。\n");
     printf("失败时可使用复活币重新挑战当前关；放弃或复活币用完后闯关结束。\n");
     printf("复活重试会保留此前已用机会与时间记录，但只有成功关卡计入累计得分。\n");
+    print_meter("LEVEL", 0, 3);
 
     while (level <= 3) {
         char title[96];
@@ -1476,6 +1503,10 @@ static void play_challenge_mode(Profile *profile, int *profile_loaded)
         int newly;
 
         snprintf(title, sizeof(title), "闯关模式 - 第 %d/3 关", level);
+        print_section(level == 1 ? "NODE 01 / START" :
+                          level == 2 ? "NODE 02 / CONTINUE" :
+                                       "NODE 03 / FINAL");
+        print_meter("LEVEL", level - 1, 3);
         result = play_expert_round(profile->name, title, difficulty, NULL);
         if (result.restart_requested) {
             printf("第 %d 关重新开始，本次尝试不计入统计，复活币仍为 %d 枚。\n",
@@ -1605,7 +1636,7 @@ static int wait_for_continue(const char *message)
     return 1;
 }
 
-static int duel_winner(const RoundResult *result1, const RoundResult *result2)
+int duel_winner(const RoundResult *result1, const RoundResult *result2)
 {
     if (!result1->won && !result2->won) {
         return 0;
@@ -1646,6 +1677,9 @@ static void play_duel_mode(Profile *profile, int *profile_loaded)
     }
 
     print_title("双人对战：两位玩家各进行一局");
+    print_section("DUEL ARENA");
+    printf("  [PLAYER 1]  >>>  SECRET CHANNEL A  <<<\n");
+    printf("  [PLAYER 2]  >>>  SECRET CHANNEL B  <<<\n");
     printf("本场难度：%s（每位玩家每局 %d 次有效机会，%s）。\n",
            difficulty_name(difficulty), difficulty_max_attempts(difficulty),
            difficulty == DIFFICULTY_HARD ? "不提供提示" : "2 次提示");
@@ -1687,6 +1721,8 @@ static void play_duel_mode(Profile *profile, int *profile_loaded)
 
     clear_console_for_player_handoff();
     print_title("双人对战：交接操作权");
+    print_section("HANDOFF PROTOCOL");
+    printf("  PLAYER 1  [LOCKED]  --->  PLAYER 2  [READY]\n");
     printf("玩家 1 回合已完成。为保护密码，详细结果将在本场结束后显示。\n");
     if (!wait_for_continue("请将操作权交给玩家 2，准备好后按回车开始（输入 MENU 取消）: ")) {
         puts("玩家 1 回合结算");
@@ -1717,6 +1753,7 @@ static void play_duel_mode(Profile *profile, int *profile_loaded)
     }
 
     print_title("双人对战：赛后结算");
+    print_section("POST-MATCH DEBRIEF");
     puts("玩家 1 回合结算");
     print_round_summary(&result1, secret1);
     puts("玩家 2 回合结算");
@@ -1725,6 +1762,8 @@ static void play_duel_mode(Profile *profile, int *profile_loaded)
     winner = duel_winner(&result1, &result2);
 
     print_title("双人对战结果");
+    print_section("DUEL SCOREBOARD");
+    printf("  MATCH STATUS  ::  RESULTS VERIFIED  ::  ARCHIVE READY\n");
     printf("+--------------+--------+----------+----------+-------+\n");
     printf("| Player       | Score  | Used     | Time     | Win   |\n");
     printf("+--------------+--------+----------+----------+-------+\n");
@@ -2027,6 +2066,9 @@ static int run_selftest(void)
                         "already unlocked achievements are not reported again");
     }
 
+#ifdef _WIN32
+    check_condition(sound_selftest(), "embedded audio, loop playback and mute");
+#endif
     printf("Selftest summary: %d checks, %d failed.\n", g_test_checks, g_test_failures);
     return g_test_failures == 0 ? 0 : 1;
 }
@@ -2037,23 +2079,23 @@ static int run_selftest(void)
 
 static void print_main_menu(const Profile *profile)
 {
-    printf("\n============================================================\n");
-    printf("   HEX GUESS - C 语言猜数字游戏（全功能版）\n");
-    printf("============================================================\n");
-    printf("当前玩家: %-16s 最高分: %d\n", profile->name, profile->best_score);
-    printf("------------------------------------------------------------\n");
+    printf("\n  HEX GUESS - C 语言猜数字游戏（全功能版）\n");
+    printf("  OPERATOR: %s    BEST SCORE: %d\n", profile->name, profile->best_score);
+    print_rule_line();
     printf("  1. 0-9 猜数字（基础版，调用 base.c）\n");
+    printf("  [02] HEX DECRYPT --------------------------------------------\n");
     printf("  2. 三位十六进制密码破译（全功能模式，可选难度）\n");
     printf("  3. 闯关模式（连续三关 + 1 枚复活币，可选难度）\n");
     printf("  4. 双人对战（可选难度）\n");
+    printf("  [03] ARCHIVE / TOOLS ----------------------------------------\n");
     printf("  5. 查看排行榜 TOP 5\n");
     printf("  6. 查看十六进制对照表\n");
     printf("  7. 帮助与完整规则\n");
     printf("  8. 个人统计与成就\n");
     printf("  9. 基础十六进制模式（独立完成的基础版）\n");
     printf("  0. 退出游戏\n");
-    printf("------------------------------------------------------------\n");
-    printf("提示：菜单支持 HELP / TABLE / STATUS / MENU 指令。\n");
+    print_rule_line();
+    printf("  COMMANDS: HELP / TABLE / STATUS / MENU\n");
 }
 
 static int parse_menu_choice(const char *text, int *choice_out)
@@ -2075,6 +2117,25 @@ static int parse_menu_choice(const char *text, int *choice_out)
     return 1;
 }
 
+#ifdef _WIN32
+static UINT original_console_cp, original_console_output_cp;
+
+static void restore_code_pages(void)
+{
+    if (original_console_cp) { SetConsoleCP(original_console_cp); }
+    if (original_console_output_cp) { SetConsoleOutputCP(original_console_output_cp); }
+}
+
+static void plain_console_utf8(void)
+{
+    original_console_cp = GetConsoleCP();
+    original_console_output_cp = GetConsoleOutputCP();
+    SetConsoleCP(CP_UTF8);
+    SetConsoleOutputCP(CP_UTF8);
+    atexit(restore_code_pages);
+}
+#endif
+
 int main(int argc, char *argv[])
 {
     unsigned int seed = (unsigned int)time(NULL);
@@ -2083,24 +2144,41 @@ int main(int argc, char *argv[])
     char line[LINE_LEN];
     Profile profile;
     int profile_loaded;
+    int plain = 0;
+    unsigned tui_options = 0;
 
     for (i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--selftest") == 0) {
             selftest = 1;
         } else if (strcmp(argv[i], "--seed") == 0 && i + 1 < argc) {
             seed = (unsigned int)strtoul(argv[++i], NULL, 10);
+        } else if (strcmp(argv[i], "--plain") == 0) {
+            plain = 1;
+        } else if (strcmp(argv[i], "--mute") == 0) {
+            tui_options |= TUI_MUTE;
+        } else if (strcmp(argv[i], "--reduce-motion") == 0) {
+            tui_options |= TUI_REDUCE_MOTION;
+        } else if (strcmp(argv[i], "--no-intro") == 0) {
+            tui_options |= TUI_NO_INTRO;
         } else {
-            printf("用法: %s [--seed 数字] [--selftest]\n", argv[0]);
+            printf("用法: %s [--seed 数字] [--selftest] [--plain] [--mute] [--reduce-motion] [--no-intro]\n", argv[0]);
             return 2;
         }
     }
 
     srand(seed);
     if (selftest) {
+#ifdef _WIN32
+        plain_console_utf8();
+#endif
         return run_selftest();
     }
 
     profile_loaded = profile_load(&profile);
+    if (!plain && tui_run(&profile, &profile_loaded, tui_options)) { return 0; }
+#ifdef _WIN32
+    plain_console_utf8();
+#endif
 
     for (;;) {
         char upper[LINE_LEN];
@@ -2155,9 +2233,11 @@ int main(int argc, char *argv[])
 
         if (choice == 1) {
             print_title("0-9 猜数字（基础版）");
+            print_section("CLASSIC DECODE / 0-9");
             printf("本模式直接调用 base.c 中独立完成的 guessSingleNumber 函数。\n");
-            guessSingleNumber();
+            if (!classic_run(0, NULL, NULL)) { break; }
             discard_rest_of_line();
+            print_footer("CLASSIC ROUND CLOSED  /  按任意菜单编号继续");
         } else if (choice == 2) {
             Difficulty difficulty;
             RoundResult result;
@@ -2195,9 +2275,11 @@ int main(int argc, char *argv[])
             print_profile_screen(&profile);
         } else if (choice == 9) {
             print_title("三位十六进制密码（基础版）");
+            print_section("HEX DECODE / BASE MODULE");
             printf("本模式直接调用 base.c 中独立完成的 guessHexNumber 函数。\n");
-            guessHexNumber();
+            if (!classic_run(1, NULL, NULL)) { break; }
             discard_rest_of_line();
+            print_footer("HEX ROUND CLOSED  /  按任意菜单编号继续");
         } else {
             printf("无效菜单项，请重新输入。\n");
         }

@@ -54,7 +54,10 @@
 - 三关闯关模式，全程保持进入时选择的难度，每关按难度拥有 8 次或 5 次机会，全程 1 枚复活币，失败后可选择重试当前关，三关全部通过才写入排行榜并解锁“闯关英雄”。
 - 双人对战，双方在同一难度下各进行一局。玩家 1 回合完成后隐藏结算密码并交接；玩家 2 完成后展示双方结算，若玩家 2 中止或在交接阶段取消，则显示已完成的玩家 1 结算。只要一方破译成功，该玩家获胜；双方都成功时按得分、已用机会数、用时依次比较，仍相同则为平局；双方都失败时直接判平局。
 - 多维评分、5 个段位、6 个成就、文件排行榜与个人档案。
-- ASCII 标题、边框、表格、生命条和状态栏界面。
+- Windows 交互控制台的自适应主菜单：根据窗口宽高切换双列或单列排布，调整窗口时即时重排。主菜单支持鼠标点击、方向键、回车和数字键，选中项有颜色脉冲动画，启动时播放解码进度动画。重定向输入或自动化测试时自动使用兼容的文本菜单。
+- 全功能页面统一采用 TUI 视觉框架：难度选择、帮助、HEX 对照表、对局状态、历史记录、回合结算、个人档案、排行榜、闯关和双人对战页面都使用统一标题横幅、锁定图案、分区卡片和进度条。
+- Windows 控制台采用深海军蓝底色与青蓝、淡紫渐变街机菜单。参考用户提供的校园风格图制作原创终端像素立绘，引导角色装饰启动页、主菜单与结算页，经典 `base.c` 模式也由 TUI 外框包裹。
+- UTF-8 源码与控制台编码设置，减少中文乱码。
 
 ## 评分规则
 
@@ -74,7 +77,7 @@
 
 ## 编译与运行
 
-环境要求：MinGW GCC（支持 C99）和 Python 3（仅运行集成测试时需要）。
+环境要求：MinGW GCC（支持 C99）、Windows 多媒体库。下载课堂配乐还需要 FFmpeg 和网络连接，Python 3 仅用于集成测试。
 
 PowerShell 一键编译并测试：
 
@@ -88,18 +91,29 @@ PowerShell 一键编译并测试：
 powershell -ExecutionPolicy Bypass -File .\build.ps1 -Test
 ```
 
-只编译并运行：
+下载并嵌入声场中的两首课堂共享配乐：
+
+```powershell
+.\build.ps1 -ClassroomMusic
+.\build\hex_guess.exe
+```
+
+干净检出时可只编译 CC0 音效：
 
 ```powershell
 .\build.ps1
 .\build\hex_guess.exe
 ```
 
+配乐曲名、来源和使用范围见 [assets/audio/sources.md](assets/audio/sources.md)。课堂配乐保存在忽略的 build 目录，不会随 Git 仓库公开分发。若游戏仍在运行，Windows 会锁定原 exe，构建脚本会改为输出 build/hex_guess-new.exe。
+
+交互主菜单在 Windows 控制台中支持鼠标点击、方向键和回车，也可直接按菜单数字。调整控制台窗口大小时，菜单会重新排布。全局页面采用海军蓝、青蓝与淡紫渐变，并由像素风校园动漫角色点缀。通过管道或自动化测试运行时会自动回退到文本菜单。
+
 手动编译命令：
 
 ```powershell
-gcc -std=c99 -Wall -Wextra -pedantic -Dmain=base_original_main -c base.c -o build/base.o
-gcc -std=c99 -Wall -Wextra -pedantic -c extension.c -o build/extension.o
+gcc -std=c99 -finput-charset=UTF-8 -fexec-charset=UTF-8 -Wall -Wextra -pedantic -Dmain=base_original_main -c base.c -o build/base.o
+gcc -std=c99 -finput-charset=UTF-8 -fexec-charset=UTF-8 -Wall -Wextra -pedantic -c extension.c -o build/extension.o
 gcc build/base.o build/extension.o -o build/hex_guess.exe
 ```
 
@@ -162,4 +176,4 @@ python tests\integration_test.py
 
 ## UI 设计方案
 
-控制台界面线框、视觉规范、交互流程和 extension.c 实现映射见 [控制台 UI 设计方案](docs/控制台UI设计方案.md)。该文档提供设计和实施规范，程序尚未按方案改造。
+控制台界面线框、视觉规范、交互流程和 extension.c 实现映射见 [控制台 UI 设计方案](docs/控制台UI设计方案.md)。当前程序已完成统一 TUI 页面框架，主菜单保留窗口自适应、鼠标点击和动画效果。

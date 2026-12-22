@@ -11,6 +11,8 @@ build/
 *.out
 profile.txt
 leaderboard.txt
+tui-settings.txt
+tui-settings.txt.tmp
 __pycache__/
 *.pyc
 
@@ -19,3 +21,9 @@ __pycache__/
 .idea/
 .DS_Store
 Thumbs.db
+
+# Optional classroom music is embedded locally and stays out of version control.
+build/music_room.mp3
+build/music_room.wav
+build/music_game.mp3
+build/music_game.wav
