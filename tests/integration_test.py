@@ -269,6 +269,30 @@ def main():
         assert "achievements=15" in profile
         assert_ok("困难模式双人对战双方各 5 次机会、平局与记录")
 
+    with tempfile.TemporaryDirectory() as d:
+        gen = secrets_for(8181)
+        s1, s2 = next(gen), next(gen)
+        lines = ["4", "1", "Host", "Alice", "Bob"] + wrong_guesses(s1, 8) + ["", s2, "0"]
+        out = run(8181, lines, d)
+        assert "玩家 1 回合已完成" in out
+        player2_start = out.index("双人对战 - 玩家 2 回合")
+        assert f"正确密码: {s1}" not in out[:player2_start]
+        assert f"正确密码: {s1}" in out[player2_start:]
+        assert f"正确密码: {s2}" in out
+        assert "本场双人对战胜者：Bob" in out
+        assert_ok("交接前不显示玩家 1 的结算密码")
+
+    with tempfile.TemporaryDirectory() as d:
+        gen = secrets_for(8282)
+        s1, s2 = next(gen), next(gen)
+        lines = ["4", "2", "Host", "Alice", "Bob"]
+        lines += wrong_guesses(s1, 5) + [""] + wrong_guesses(s2, 5) + ["0"]
+        out = run(8282, lines, d)
+        assert "双方均未能破译，本场平局。" in out
+        assert "本场双人对战胜者" not in out
+        assert not pathlib.Path(d, "leaderboard.txt").exists()
+        assert_ok("双人均未破译时按平局结算")
+
     print("ALL INTEGRATION CHECKS PASSED")
 
 

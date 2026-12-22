@@ -20,6 +20,11 @@
 #include <string.h>
 #include <time.h>
 
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#endif
+
 #define MAX_ATTEMPTS 8
 #define HARD_MODE_ATTEMPTS 5
 #define HINTS_PER_GAME 2
@@ -1251,7 +1256,7 @@ static void leaderboard_show(void)
 /* ------------------------------------------------------------------------- */
 
 static RoundResult play_expert_round(const char *player_name, const char *title,
-                                     Difficulty difficulty)
+                                     Difficulty difficulty, char secret_out[4])
 {
     GameState state;
     RoundResult result;
@@ -1414,7 +1419,10 @@ static RoundResult play_expert_round(const char *player_name, const char *title,
     result = calculate_round_result(&state, solved, abandoned, seconds);
     result.restart_requested = restart_requested;
 
-    if (!abandoned) {
+    if (secret_out != NULL) {
+        memcpy(secret_out, state.secret, sizeof(state.secret));
+    }
+    if (!abandoned && secret_out == NULL) {
         print_round_summary(&result, state.secret);
     }
     return result;
@@ -1468,7 +1476,7 @@ static void play_challenge_mode(Profile *profile, int *profile_loaded)
         int newly;
 
         snprintf(title, sizeof(title), "闯关模式 - 第 %d/3 关", level);
-        result = play_expert_round(profile->name, title, difficulty);
+        result = play_expert_round(profile->name, title, difficulty, NULL);
         if (result.restart_requested) {
             printf("第 %d 关重新开始，本次尝试不计入统计，复活币仍为 %d 枚。\n",
                    level, revivals_left);
@@ -1540,6 +1548,33 @@ static void play_challenge_mode(Profile *profile, int *profile_loaded)
 /* 双人对战                                                                   */
 /* ------------------------------------------------------------------------- */
 
+static void clear_console_for_player_handoff(void)
+{
+#ifdef _WIN32
+    HANDLE console;
+    CONSOLE_SCREEN_BUFFER_INFO info;
+    COORD home;
+    DWORD console_mode;
+    DWORD cell_count;
+    DWORD written;
+
+    console = GetStdHandle(STD_OUTPUT_HANDLE);
+    if (console == NULL || console == INVALID_HANDLE_VALUE ||
+        !GetConsoleMode(console, &console_mode) ||
+        !GetConsoleScreenBufferInfo(console, &info)) {
+        return;
+    }
+
+    fflush(stdout);
+    home.X = 0;
+    home.Y = 0;
+    cell_count = (DWORD)info.dwSize.X * (DWORD)info.dwSize.Y;
+    FillConsoleOutputCharacterA(console, ' ', cell_count, home, &written);
+    FillConsoleOutputAttribute(console, info.wAttributes, cell_count, home, &written);
+    SetConsoleCursorPosition(console, home);
+#endif
+}
+
 static int prompt_player_name(const char *prompt, const char *fallback, char out[NAME_LEN])
 {
     char line[LINE_LEN];
@@ -1570,12 +1605,34 @@ static int wait_for_continue(const char *message)
     return 1;
 }
 
+static int duel_winner(const RoundResult *result1, const RoundResult *result2)
+{
+    if (!result1->won && !result2->won) {
+        return 0;
+    }
+    if (result1->won != result2->won) {
+        return result1->won ? 1 : 2;
+    }
+    if (result1->score != result2->score) {
+        return result1->score > result2->score ? 1 : 2;
+    }
+    if (result1->attempts_used != result2->attempts_used) {
+        return result1->attempts_used < result2->attempts_used ? 1 : 2;
+    }
+    if (result1->seconds != result2->seconds) {
+        return result1->seconds < result2->seconds ? 1 : 2;
+    }
+    return 0;
+}
+
 static void play_duel_mode(Profile *profile, int *profile_loaded)
 {
     Difficulty difficulty;
     char player1[NAME_LEN];
     char player2[NAME_LEN];
     char mode_label[MODE_LEN];
+    char secret1[4];
+    char secret2[4];
     RoundResult result1;
     RoundResult result2;
     int winner = 0;
@@ -1610,7 +1667,8 @@ static void play_duel_mode(Profile *profile, int *profile_loaded)
     }
 
     for (;;) {
-        result1 = play_expert_round(player1, "双人对战 - 玩家 1 回合", difficulty);
+        result1 = play_expert_round(player1, "双人对战 - 玩家 1 回合",
+                                    difficulty, secret1);
         if (result1.restart_requested) {
             printf("玩家 1 重新开始本回合，请重新输入。\n");
             continue;
@@ -1627,13 +1685,20 @@ static void play_duel_mode(Profile *profile, int *profile_loaded)
         update_local_profile(profile, profile_loaded, &result1, 0);
     }
 
+    clear_console_for_player_handoff();
+    print_title("双人对战：交接操作权");
+    printf("玩家 1 回合已完成。为保护密码，详细结果将在本场结束后显示。\n");
     if (!wait_for_continue("请将操作权交给玩家 2，准备好后按回车开始（输入 MENU 取消）: ")) {
+        puts("玩家 1 回合结算");
+        print_round_summary(&result1, secret1);
         printf("已取消双人对战。\n");
         return;
     }
+    clear_console_for_player_handoff();
 
     for (;;) {
-        result2 = play_expert_round(player2, "双人对战 - 玩家 2 回合", difficulty);
+        result2 = play_expert_round(player2, "双人对战 - 玩家 2 回合",
+                                    difficulty, secret2);
         if (result2.restart_requested) {
             printf("玩家 2 重新开始本回合，请重新输入。\n");
             continue;
@@ -1641,6 +1706,8 @@ static void play_duel_mode(Profile *profile, int *profile_loaded)
         break;
     }
     if (result2.abandoned) {
+        puts("玩家 1 回合结算");
+        print_round_summary(&result1, secret1);
         printf("玩家 2 中止对局，双人对战结束。\n");
         return;
     }
@@ -1649,13 +1716,13 @@ static void play_duel_mode(Profile *profile, int *profile_loaded)
         update_local_profile(profile, profile_loaded, &result2, 0);
     }
 
-    if (result1.score != result2.score) {
-        winner = (result1.score > result2.score) ? 1 : 2;
-    } else if (result1.attempts_used != result2.attempts_used) {
-        winner = (result1.attempts_used < result2.attempts_used) ? 1 : 2;
-    } else if (result1.seconds != result2.seconds) {
-        winner = (result1.seconds < result2.seconds) ? 1 : 2;
-    }
+    print_title("双人对战：赛后结算");
+    puts("玩家 1 回合结算");
+    print_round_summary(&result1, secret1);
+    puts("玩家 2 回合结算");
+    print_round_summary(&result2, secret2);
+
+    winner = duel_winner(&result1, &result2);
 
     print_title("双人对战结果");
     printf("+--------------+--------+----------+----------+-------+\n");
@@ -1670,7 +1737,11 @@ static void play_duel_mode(Profile *profile, int *profile_loaded)
     printf("+--------------+--------+----------+----------+-------+\n");
 
     if (winner == 0) {
-        printf("本场双人对战平局。\n");
+        if (!result1.won && !result2.won) {
+            printf("双方均未能破译，本场平局。\n");
+        } else {
+            printf("本场双人对战平局。\n");
+        }
         return;
     }
 
@@ -1902,6 +1973,38 @@ static int run_selftest(void)
     }
 
     {
+        RoundResult player1;
+        RoundResult player2;
+        memset(&player1, 0, sizeof(player1));
+        memset(&player2, 0, sizeof(player2));
+        player1.seconds = 1;
+        player2.seconds = 20;
+        check_condition(duel_winner(&player1, &player2) == 0,
+                        "two players who both fail draw regardless of elapsed time");
+        player1.won = 1;
+        check_condition(duel_winner(&player1, &player2) == 1,
+                        "a successful player defeats an unsuccessful player");
+        player2.won = 1;
+        player1.score = 100;
+        player2.score = 90;
+        check_condition(duel_winner(&player1, &player2) == 1,
+                        "duel winner prefers the higher score");
+        player2.score = 100;
+        player1.attempts_used = 2;
+        player2.attempts_used = 1;
+        check_condition(duel_winner(&player1, &player2) == 2,
+                        "duel score tie prefers fewer attempts");
+        player1.attempts_used = 1;
+        player1.seconds = 2;
+        player2.seconds = 3;
+        check_condition(duel_winner(&player1, &player2) == 1,
+                        "duel score and attempt tie prefers less time");
+        player2.seconds = 2;
+        check_condition(duel_winner(&player1, &player2) == 0,
+                        "duel is a draw when all comparison fields tie");
+    }
+
+    {
         Profile profile;
         RoundResult result;
         int newly;
@@ -2067,7 +2170,7 @@ int main(int argc, char *argv[])
             for (;;) {
                 result = play_expert_round(profile.name,
                                            "三位十六进制密码 - 全功能模式",
-                                           difficulty);
+                                           difficulty, NULL);
                 if (result.restart_requested) {
                     continue;
                 }
