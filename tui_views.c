@@ -192,7 +192,7 @@ static void menu_chip(TcRect box, int item)
 
 static void home(const TuiApp *a, Layout l)
 {
-    static const int grid[] = { 2, 3, 4, 1, 9, 5, 6, 7, 8, 0 };
+    static const int grid[] = { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9 };
     TcRect b = l.body;
     int portrait = b.w >= 52 ? ui_min(82, ui_min(b.w - 36, b.w * 48 / 100)) : 0;
     int free_w = b.w - (portrait ? portrait + 3 : 0);
