@@ -1,0 +1,16 @@
+# 课程说明本地附件及提取文本
+course_requirements.pdf
+course_requirements.txt
+
+# 本地教学示例与编译产物
+demo/
+*.exe
+*.obj
+*.o
+*.out
+
+# 编辑器与系统文件
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
