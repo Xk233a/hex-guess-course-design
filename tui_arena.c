@@ -210,13 +210,27 @@ void ui_arena(const TuiApp *a, Layout l)
     if (classic) {
         snprintf(meta, sizeof(meta), "%s", decimal ? "0–9  /  基础任务 1" : "0–F  /  基础任务 2–3");
     } else if (a->mode == MODE_ROUTE) {
-        snprintf(meta, sizeof(meta), "第 %d/3 关   %s   复活币 ×%d", a->level, difficulty_name(a->difficulty), a->revives);
+        if (b.w < 52) {
+            snprintf(meta, sizeof(meta), "%d/3 %s  复活币×%d", a->level, difficulty_short_name(a->difficulty), a->revives);
+        } else {
+            snprintf(meta, sizeof(meta), "第 %d/3 关   %s   复活币 ×%d", a->level, difficulty_name(a->difficulty), a->revives);
+        }
     } else if (a->mode == MODE_DUEL) {
-        snprintf(meta, sizeof(meta), "玩家 %d   %s   %s", a->duel_turn + 1, tui_player(a), difficulty_name(a->difficulty));
+        if (a->match.target == 2 && b.w < 52) {
+            snprintf(meta, sizeof(meta), "第%d局 %d:%d P%d %s", a->match.completed + 1,
+                     a->match.wins[0], a->match.wins[1], a->duel_turn + 1, tui_player(a));
+        } else if (a->match.target == 2) {
+            snprintf(meta, sizeof(meta), "第%d局 %d:%d  P%d %s  %s", a->match.completed + 1,
+                     a->match.wins[0], a->match.wins[1], a->duel_turn + 1,
+                     difficulty_short_name(a->difficulty), tui_player(a));
+        } else {
+            snprintf(meta, sizeof(meta), "玩家 %d   %s   %s", a->duel_turn + 1, tui_player(a), difficulty_name(a->difficulty));
+        }
     } else {
         snprintf(meta, sizeof(meta), "%s   %s", tui_player(a), difficulty_name(a->difficulty));
     }
-    ui_title(l, classic ? "0X" : "01", tui_mode_name(a->mode), meta);
+    ui_title(l, classic ? "0X" : a->mode == MODE_DUEL ? "04" : a->mode == MODE_ROUTE ? "03" : "02",
+             tui_mode_name(a->mode), !classic && b.w < 52 ? NULL : meta);
     if ((l.compact || b.w < 52) && !classic) {
         int x = b.x + 7 + tc_text_width(tui_mode_name(a->mode)) + 1;
         tc_text(x, b.y, b.x + b.w - x, TC_MUTED, TC_BLACK, meta);
@@ -340,7 +354,8 @@ void ui_result(const TuiApp *a, Layout l)
     int y = b.y;
     char line[180];
 
-    ui_title(l, "03", "回合结算", classic ? tui_mode_name(a->mode) : difficulty_name(a->difficulty));
+    ui_title(l, classic ? "0X" : a->mode == MODE_SOLO ? "02" : "03", "回合结算",
+             classic ? tui_mode_name(a->mode) : difficulty_name(a->difficulty));
     if (!won) { art_burst(b, x + middle_width / 2, y + 4, age, 0, a->reduced); }
     if (big && b.w >= 92) {
         int wings = (b.w - 52) / 2;
@@ -363,12 +378,14 @@ void ui_result(const TuiApp *a, Layout l)
     tc_center((TcRect){ x, sy + 1, middle_width, 1 }, won ? TC_WHITE : TC_DANGER, TC_BLACK, line);
     if (max_attempts) {
         if (classic) { snprintf(line, sizeof(line), "已用机会  %d/%d", used, max_attempts); }
-        else { snprintf(line, sizeof(line), "已用 %d/%d  ·  用时 %d 秒  ·  提示 %d  ·  重复 %d", used, max_attempts,
+        else { snprintf(line, sizeof(line), middle_width < 52 ? "已用 %d/%d  %d 秒  提示 %d  重复 %d" :
+                        "已用 %d/%d  ·  用时 %d 秒  ·  提示 %d  ·  重复 %d", used, max_attempts,
                         a->result.seconds, a->result.hints_used, a->result.duplicates); }
         tc_center((TcRect){ x, sy + 2, middle_width, 1 }, TC_PAPER, TC_BLACK, line);
     }
     if (!classic && won) {
-        snprintf(line, sizeof(line), "基础 %d  +  速度 %d  +  机会 %d  −  扣分 %d", a->result.base_score,
+        snprintf(line, sizeof(line), middle_width < 52 ? "基础%d + 速度%d + 机会%d − 扣分%d" :
+                 "基础 %d  +  速度 %d  +  机会 %d  −  扣分 %d", a->result.base_score,
                  a->result.speed_bonus, a->result.chance_bonus, a->result.penalties);
         tc_center((TcRect){ x, sy + 3, middle_width, 1 }, TC_SOFT, TC_BLACK, line);
     }
@@ -380,13 +397,14 @@ void ui_result(const TuiApp *a, Layout l)
                   a->level, a->total_score, a->revives);
     }
     if (a->mode == MODE_ROUTE && !classic) {
-        const int ids[] = { won ? A_ADVANCE : a->revives ? A_REVIVE : A_MENU, won || a->revives ? A_MENU : 0 };
-        const char *const labels[] = { won ? a->level == 3 ? "完成试炼" : "下一关" : a->revives ? "使用复活币" : "结算试炼", "结束试炼" };
-        ui_buttons((TcRect){ x, y + h - 1, middle_width, 1 }, ids, labels, ids[1] ? 2 : 1, 0);
+        const int ids[] = { won ? A_ADVANCE : a->revives ? A_REVIVE : A_MENU, A_ARCHIVE, A_MENU };
+        const char *const labels[] = { won ? a->level == 3 ? "完成试炼" : "下一关" :
+                                       a->revives ? "使用复活币" : "结算试炼", "R 回放", "结束试炼" };
+        ui_buttons((TcRect){ x, y + h - 1, middle_width, 1 }, ids, labels, won || a->revives ? 3 : 2, 0);
     } else {
-        const int ids[] = { A_REPLAY, A_MENU };
-        const char *const labels[] = { "再来一局", "回到大厅" };
-        ui_buttons((TcRect){ x, y + h - 1, middle_width, 1 }, ids, labels, 2, 0);
+        const int ids[] = { A_REPLAY, A_MENU, A_ARCHIVE };
+        const char *const labels[] = { "再来一局", "回到大厅", "R 回放" };
+        ui_buttons((TcRect){ x, y + h - 1, middle_width, 1 }, ids, labels, classic ? 2 : 3, 0);
     }
 }
 

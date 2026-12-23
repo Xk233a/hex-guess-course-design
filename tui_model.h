@@ -9,7 +9,7 @@
 typedef enum {
     V_INTRO, V_HOME, V_DIFFICULTY, V_NAME, V_ROUTE, V_DUEL_INTRO,
     V_ARENA, V_ROUND, V_HANDOFF, V_DUEL_END, V_CLASSIC, V_CLASSIC_END,
-    V_LEADERS, V_PROFILE, V_HELP, V_TABLE, V_STATUS, V_SETTINGS, V_CONFIRM, V_EXIT
+    V_LEADERS, V_ARCHIVE, V_PLAYBACK, V_PROFILE, V_HELP, V_TABLE, V_STATUS, V_SETTINGS, V_CONFIRM, V_EXIT
 } View;
 
 typedef enum { MODE_SOLO, MODE_ROUTE, MODE_DUEL, MODE_DECIMAL, MODE_CLASSIC_HEX } Mode;
@@ -22,14 +22,16 @@ enum Action {
     A_REVIVE, A_HELP, A_TABLE, A_STATUS, A_SETTINGS, A_CONFIRM, A_GREET,
     A_MUSIC, A_EFFECTS, A_MOTION, A_VOL_DOWN, A_VOL_UP, A_EASY, A_HARD,
     A_SUBMIT, A_ERASE, A_CLEAR, A_HINT, A_COMMANDS, A_SCROLL_UP, A_SCROLL_DOWN, A_TABLE_INSERT,
-    A_DIGIT = 100, A_MENU_NUM = 200, A_TAB = 300, A_TABLE_DIGIT = 400
+    A_SINGLE, A_SERIES, A_NEXT_PAIR, A_PREV_BOARD, A_NEXT_BOARD, A_ARCHIVE,
+    A_PREV_STEP, A_NEXT_STEP, A_AUTOPLAY,
+    A_DIGIT = 100, A_MENU_NUM = 200, A_TAB = 300, A_TABLE_DIGIT = 400, A_RECORD = 500
 };
 
 typedef struct { int music, effects, motion, volume; } TuiSettings;
 
 typedef struct {
     View view;
-    int focus;
+    int focus, scroll;
     uint64_t opened_at;
 } BackLink;
 
@@ -68,15 +70,18 @@ typedef struct {
 
     int level, revives, total_score, total_attempts, total_hints, total_duplicates, total_seconds;
     RouteStage route_stage;
-    int duel_turn, duel_won, duel_cancelled;
-    RoundResult duel_result[2];
-    char duel_name[2][NAME_LEN], duel_secret[2][4];
+    DuelMatch match;
+    int duel_turn;
+    char duel_name[2][NAME_LEN];
     NameStage name_stage;
     char name[NAME_LEN];
     unsigned high_surrogate;
 
-    ScoreEntry scores[LEADERBOARD_CAPACITY];
-    int score_count, help_tab, table_hex, scroll;
+    Leaderboard scores;
+    int board_id, help_tab, table_hex, scroll;
+    Replay archive[REPLAY_LIMIT];
+    int replay_count, replay_index, replay_step;
+    uint64_t autoplay_at;
     ConfirmType confirm;
     ClassicRound classic;
     int start_classic;

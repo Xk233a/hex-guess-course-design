@@ -7,6 +7,7 @@
 #include <time.h>
 
 #include "classic_bridge.h"
+#include "storage.h"
 #include "tui_app.h"
 #include "tui_model.h"
 #include "tui_terminal.h"
@@ -15,11 +16,13 @@
 #define INTRO_MS 1830u
 #define END_BEAT 420u
 #define EXIT_MS 460u
+#define REPLAY_MS 1400u
 
 static TuiApp *report_app;
 
 static void enter_view(TuiApp *a, View view, int focus)
 {
+    if (a->view == V_PLAYBACK) { a->autoplay_at = 0; }
     a->view = view;
     a->focus = focus;
     a->opened_at = a->now;
@@ -40,7 +43,7 @@ static void pop_view(TuiApp *a)
         BackLink back = a->back[--a->depth];
         enter_view(a, back.view, back.focus);
         a->opened_at = back.opened_at;
-        a->scroll = 0;
+        a->scroll = back.scroll;
     }
 }
 
@@ -55,7 +58,7 @@ static int overlay(TuiApp *a, View view, int focus)
         }
     }
     if (a->depth >= (int)(sizeof(a->back) / sizeof(a->back[0]))) { return 0; }
-    a->back[a->depth++] = (BackLink){ a->view, a->focus, a->opened_at };
+    a->back[a->depth++] = (BackLink){ a->view, a->focus, a->scroll, a->opened_at };
     a->scroll = 0;
     enter_view(a, view, focus);
     return 1;
@@ -81,7 +84,9 @@ const char *tui_player(const TuiApp *a)
 
 const char *tui_name_default(const TuiApp *a)
 {
-    return a->name_stage == NAME_PLAYER1 ? "玩家1" : a->name_stage == NAME_PLAYER2 ? "玩家2" : "Player";
+    if (a->name_stage == NAME_PLAYER1) { return a->profile->name; }
+    if (a->name_stage == NAME_PLAYER2) { return duel_guest_name(a->duel_name[0]); }
+    return "Player";
 }
 
 static void notify(TuiApp *a, const char *text, int warning)
@@ -100,10 +105,8 @@ static void report_io(const char *message)
 static TuiSettings load_settings(void)
 {
     TuiSettings settings = { 1, 1, 1, 70 };
-    char path[PATH_LEN], line[80];
-    FILE *file;
-    build_data_path(path, sizeof(path), "tui-settings.txt");
-    file = fopen(path, "r");
+    char line[80];
+    FILE *file = storage_read(SETTINGS_FILE);
     if (file) {
         while (fgets(line, sizeof(line), file)) {
             char field[32], tail;
@@ -121,18 +124,12 @@ static TuiSettings load_settings(void)
 
 static int save_settings(TuiApp *a)
 {
-    char path[PATH_LEN], temp[PATH_LEN + 8];
-    FILE *file;
+    FILE *file = storage_stage(SETTINGS_FILE);
     int ok;
-    build_data_path(path, sizeof(path), "tui-settings.txt");
-    snprintf(temp, sizeof(temp), "%s.tmp", path);
-    file = fopen(temp, "w");
     if (file) {
         ok = fprintf(file, "version=1\nmusic=%d\neffects=%d\nmotion=%d\nvolume=%d\n",
                      a->settings.music, a->settings.effects, a->settings.motion, a->settings.volume) >= 0;
-        if (fclose(file) != 0) { ok = 0; }
-        if (ok && MoveFileExA(temp, path, MOVEFILE_REPLACE_EXISTING)) { return 1; }
-        remove(temp);
+        if (storage_commit(SETTINGS_FILE, file, ok)) { return 1; }
     }
     notify(a, "设置文件无法写入，本次调整仍然有效。", 1);
     return 0;
@@ -295,8 +292,7 @@ static void submit_name(TuiApp *a)
             a->name_stage = NAME_PLAYER2;
             enter_view(a, V_NAME, A_ADVANCE);
         } else {
-            a->duel_turn = a->duel_cancelled = 0;
-            go_to(a, V_DUEL_INTRO, A_ADVANCE);
+            go_to(a, V_DUEL_INTRO, A_SINGLE);
         }
     }
 }
@@ -304,8 +300,7 @@ static void submit_name(TuiApp *a)
 static void route_finish(TuiApp *a)
 {
     ScoreEntry entry;
-    a->new_achievements = grant_achievement(a->profile, ACH_CHALLENGE);
-    profile_save(a->profile);
+    a->new_achievements |= grant_achievement(a->profile, ACH_CHALLENGE);
     memset(&entry, 0, sizeof(entry));
     snprintf(entry.name, sizeof(entry.name), "%s", a->profile->name);
     format_mode_label(entry.mode, "闯关三关", a->difficulty);
@@ -316,9 +311,6 @@ static void route_finish(TuiApp *a)
     entry.seconds = a->total_seconds;
     a->board_saved = leaderboard_add(&entry);
     a->route_stage = ROUTE_CLEARED;
-    a->impact_at = a->now;
-    go_to(a, V_ROUTE, A_ADVANCE);
-    sound_play(FX_WIN);
 }
 
 static void route_continue(TuiApp *a)
@@ -327,35 +319,17 @@ static void route_continue(TuiApp *a)
     else { go_home(a); }
 }
 
-static void show_duel_result(TuiApp *a, int cancelled)
-{
-    a->duel_cancelled = cancelled;
-    a->duel_won = cancelled ? 0 : duel_winner(&a->duel_result[0], &a->duel_result[1]);
-    if (a->duel_won && string_equal_ignore_case(a->duel_name[a->duel_won - 1], a->profile->name)) {
-        a->new_achievements |= grant_achievement(a->profile, ACH_DUEL);
-        profile_save(a->profile);
-    }
-    a->impact_at = a->now;
-    go_to(a, V_DUEL_END, cancelled ? A_MENU : A_REPLAY);
-    if (!cancelled) { sound_play(a->duel_won ? FX_WIN : FX_SELECT); }
-}
-
 static void update_round_result(TuiApp *a)
 {
-    char mode_label[MODE_LEN];
+    Replay saved;
     a->cue_at = 0;
     a->reached_end = 0;
     if (a->mode == MODE_DUEL) {
         int ix = a->duel_turn;
-        a->duel_result[ix] = a->result;
-        memcpy(a->duel_secret[ix], a->game.secret, sizeof(a->game.secret));
-        format_mode_label(mode_label, "双人对战", a->difficulty);
-        leaderboard_add_round(a->duel_name[ix], &a->result, mode_label);
-        if (string_equal_ignore_case(a->duel_name[ix], a->profile->name)) {
-            a->new_achievements = apply_round_to_profile(a->profile, &a->result, 0);
-            profile_save(a->profile);
-        }
-        if (ix == 0) {
+        DuelMatch *match = &a->match;
+        replay_capture(&match->turns[ix], &a->game, &a->result, a->duel_name[ix],
+                       match->target == 2 ? PLAY_SERIES : PLAY_DUEL, match->completed + 1);
+        if (ix == duel_first(match)) {
             /* No previous guesses, notices, selection, or pending input on the handoff. */
             a->notice_until = 0;
             a->input[0] = a->signal[0] = '\0';
@@ -366,12 +340,19 @@ static void update_round_result(TuiApp *a)
             tc_clear_private();
             go_to(a, V_HANDOFF, A_ADVANCE);
             sound_play(FX_HANDOFF);
-        } else { show_duel_result(a, 0); }
+        } else {
+            a->new_achievements = duel_finish_pair(match, a->profile);
+            a->impact_at = a->now;
+            go_to(a, V_DUEL_END, duel_complete(match) ? A_REPLAY : A_NEXT_PAIR);
+            sound_play(match->last_winner ? FX_WIN : FX_SELECT);
+        }
         return;
     }
 
+    replay_capture(&saved, &a->game, &a->result, a->profile->name,
+                   a->mode == MODE_ROUTE ? PLAY_ROUTE : PLAY_SOLO, a->mode == MODE_ROUTE ? a->level : 1);
+    replay_store(&saved, 1);
     a->new_achievements = apply_round_to_profile(a->profile, &a->result, 0);
-    profile_save(a->profile);
     if (a->mode == MODE_SOLO) {
         a->board_saved = leaderboard_add_round(a->profile->name, &a->result, difficulty_name(a->difficulty));
     } else {
@@ -380,7 +361,9 @@ static void update_round_result(TuiApp *a)
         a->total_duplicates += a->result.duplicates;
         a->total_seconds += a->result.seconds;
         a->total_score += a->result.score;
+        if (a->level == 3 && a->result.won) { route_finish(a); }
     }
+    profile_save(a->profile);
     a->impact_at = a->now;
     go_to(a, V_ROUND, a->mode == MODE_SOLO ? A_REPLAY : a->result.won ? A_ADVANCE : a->revives ? A_REVIVE : A_MENU);
     sound_play(a->result.won ? FX_WIN : FX_LOSE);
@@ -392,7 +375,10 @@ static void mark_finished(TuiApp *a, int won)
     a->reached_end = 1;
     a->round_won = won;
     a->finish_at = a->now + (a->reduced ? 0 : END_BEAT);
-    if (a->reduced) { update_round_result(a); }
+    /* Clear the first player's screen immediately, even with animations on. */
+    if (a->reduced || (a->mode == MODE_DUEL && a->duel_turn == duel_first(&a->match))) {
+        update_round_result(a);
+    }
 }
 
 static void mark_signal(TuiApp *a, const char *text, int color)
@@ -475,8 +461,12 @@ static void confirm_screen(TuiApp *a, ConfirmType reason)
 static void abandon(TuiApp *a)
 {
     if (tui_base_view(a) == V_CLASSIC) { a->classic.cancelled = 1; }
-    if (a->mode == MODE_DUEL && a->duel_turn == 1) { show_duel_result(a, 1); }
-    else { go_home(a); }
+    if (a->mode == MODE_DUEL) {
+        memset(&a->match, 0, sizeof(a->match));
+        tc_clear_private();
+        notify(a, "本局未保存，已完成的对局仍保留。", 0);
+    }
+    go_home(a);
 }
 
 static void quit(TuiApp *a)
@@ -502,8 +492,45 @@ static void back_action(TuiApp *a)
     sound_play(FX_BACK);
 }
 
+static void select_record(TuiApp *a, int index)
+{
+    if (!a->replay_count) { return; }
+    int capacity = a->replay_count - ui_max_scroll(a);
+    index = ui_min(a->replay_count - 1, ui_max(0, index));
+    a->focus = A_RECORD + index;
+    if (index < a->scroll) { a->scroll = index; }
+    if (index >= a->scroll + capacity) { a->scroll = index - capacity + 1; }
+}
+
+static void set_replay_step(TuiApp *a, int step)
+{
+    int last = a->archive[a->replay_index].game.attempts_used - 1;
+    a->replay_step = ui_min(last, ui_max(0, step));
+    if (a->replay_step == last) {
+        a->autoplay_at = 0;
+        if (a->focus == A_NEXT_STEP || a->focus == A_AUTOPLAY) { a->focus = A_BACK; }
+    } else if (a->focus == A_BACK || (!a->replay_step && a->focus == A_PREV_STEP)) {
+        a->focus = A_NEXT_STEP;
+    }
+    a->dirty = 1;
+    sound_play(FX_MOVE);
+}
+
 static void scroll_page(TuiApp *a, int by)
 {
+    if (a->view == V_ARCHIVE && a->replay_count) {
+        int index = a->focus >= A_RECORD ? a->focus - A_RECORD : a->scroll;
+        int limit = ui_max_scroll(a);
+        /* The wheel and scroll buttons move the viewport as well as the cursor. */
+        a->scroll = ui_min(limit, ui_max(0, a->scroll + by));
+        select_record(a, index + by);
+        return;
+    }
+    if (a->view == V_PLAYBACK) {
+        a->autoplay_at = 0;
+        set_replay_step(a, a->replay_step + by);
+        return;
+    }
     a->scroll += by;
     a->scroll = ui_min(ui_max_scroll(a), ui_max(0, a->scroll));
 }
@@ -519,8 +546,15 @@ static void choose_menu(TuiApp *a, int choice)
             go_to(a, V_DIFFICULTY, A_EASY);
             break;
         case 5:
-            leaderboard_load(a->scores, &a->score_count);
-            go_to(a, V_LEADERS, A_BACK);
+            leaderboard_load(&a->scores);
+            if (!a->scores.groups[a->board_id].count) {
+                a->board_id = SOLO_EASY;
+                int i;
+                for (i = 0; i < BOARD_COUNT; i++) {
+                    if (a->scores.groups[i].count) { a->board_id = i; break; }
+                }
+            }
+            go_to(a, V_LEADERS, A_ARCHIVE);
             break;
         case 6: a->table_hex = 0; go_to(a, V_TABLE, A_BACK); break;
         case 7: a->help_tab = 0; go_to(a, V_HELP, A_TAB); break;
@@ -550,17 +584,16 @@ static void primary_action(TuiApp *a)
     switch (a->view) {
         case V_NAME: submit_name(a); return;
         case V_ROUTE: route_continue(a); break;
-        case V_DUEL_INTRO: a->duel_turn = 0; begin_round(a); break;
         case V_ROUND:
             if (a->mode == MODE_ROUTE && a->result.won) {
-                if (a->level == 3) { route_finish(a); return; }
+                if (a->level == 3) { go_to(a, V_ROUTE, A_ADVANCE); break; }
                 a->level++;
                 begin_round(a);
             } else { go_home(a); }
             break;
         case V_HANDOFF:
             tc_clear_private();
-            a->duel_turn = 1;
+            a->duel_turn = 1 - duel_first(&a->match);
             begin_round(a);
             sound_play(FX_HANDOFF);
             return;
@@ -590,7 +623,52 @@ static void run_action(TuiApp *a, int action)
         sound_play(FX_MOVE);
         return;
     }
+    if (a->view == V_ARCHIVE && action >= A_RECORD && action < A_RECORD + a->replay_count) {
+        a->replay_index = action - A_RECORD;
+        a->replay_step = 0;
+        a->autoplay_at = 0;
+        overlay(a, V_PLAYBACK, a->archive[a->replay_index].game.attempts_used > 1 ? A_NEXT_STEP : A_BACK);
+        sound_play(FX_SELECT);
+        return;
+    }
     switch (action) {
+        case A_SINGLE: case A_SERIES:
+            duel_begin(&a->match, action == A_SERIES);
+            a->duel_turn = duel_first(&a->match);
+            begin_round(a);
+            sound_play(FX_SELECT);
+            break;
+        case A_NEXT_PAIR:
+            a->duel_turn = duel_first(&a->match);
+            tc_clear_private();
+            begin_round(a);
+            sound_play(FX_HANDOFF);
+            break;
+        case A_PREV_BOARD: case A_NEXT_BOARD: {
+            int groups = a->scores.groups[BOARD_LEGACY].count ? BOARD_COUNT : BOARD_LEGACY;
+            a->board_id = (a->board_id + groups + (action == A_NEXT_BOARD ? 1 : -1)) % groups;
+            a->scroll = 0;
+            sound_play(FX_MOVE);
+            break;
+        }
+        case A_ARCHIVE:
+            a->replay_count = ui_max(0, replay_load(a->archive));
+            overlay(a, V_ARCHIVE, a->replay_count ? A_RECORD : A_BACK);
+            sound_play(FX_SELECT);
+            break;
+        case A_PREV_STEP: case A_NEXT_STEP:
+            scroll_page(a, action == A_NEXT_STEP ? 1 : -1);
+            break;
+        case A_AUTOPLAY:
+            if (a->autoplay_at) { a->autoplay_at = 0; }
+            else if (a->archive[a->replay_index].game.attempts_used > 1) {
+                if (a->replay_step + 1 == a->archive[a->replay_index].game.attempts_used) {
+                    set_replay_step(a, 0);
+                }
+                a->autoplay_at = a->now + REPLAY_MS;
+                a->focus = A_AUTOPLAY;
+            }
+            break;
         case A_BACK: case A_CANCEL: back_action(a); break;
         case A_ADVANCE: primary_action(a); break;
         case A_MENU:
@@ -603,7 +681,7 @@ static void run_action(TuiApp *a, int action)
         case A_RESTART: confirm_screen(a, CONFIRM_RESTART); break;
         case A_REPLAY:
             if (a->view == V_CLASSIC_END) { begin_classic(a, a->mode); }
-            else if (a->view == V_DUEL_END) { go_to(a, V_DUEL_INTRO, A_ADVANCE); }
+            else if (a->view == V_DUEL_END) { go_to(a, V_DUEL_INTRO, a->match.target == 2 ? A_SERIES : A_SINGLE); }
             else if (a->view == V_ROUND) { begin_round(a); }
             sound_play(FX_SELECT);
             break;
@@ -631,7 +709,6 @@ static void run_action(TuiApp *a, int action)
         case A_CONFIRM:
             if (a->confirm == CONFIRM_EXIT) { quit(a); }
             else if (a->confirm == CONFIRM_RESTART) { begin_round(a); sound_play(FX_SELECT); }
-            else if (a->confirm == CONFIRM_HANDOFF) { show_duel_result(a, 1); }
             else { abandon(a); }
             break;
         case A_GREET: a->greet_at = a->now; notify(a, "今天也一起破译吧！", 0); sound_play(FX_HINT); break;
@@ -714,6 +791,29 @@ static void keyboard(TuiApp *a, TcEvent event)
     }
 
     if (a->view == V_HOME && ch >= '0' && ch <= '9') { choose_menu(a, (int)(ch - '0')); return; }
+    if ((a->view == V_HOME || a->view == V_LEADERS || a->view == V_ROUND || a->view == V_DUEL_END) &&
+        (ch == 'R' || ch == 'r')) { run_action(a, A_ARCHIVE); return; }
+    if (a->view == V_DUEL_INTRO && (ch == '1' || ch == '2')) {
+        run_action(a, ch == '1' ? A_SINGLE : A_SERIES);
+        return;
+    }
+    if (a->view == V_LEADERS && (key == VK_LEFT || key == VK_RIGHT)) {
+        run_action(a, key == VK_LEFT ? A_PREV_BOARD : A_NEXT_BOARD);
+        return;
+    }
+    if (a->view == V_ARCHIVE && (key == VK_UP || key == VK_DOWN)) {
+        int index = a->focus >= A_RECORD ? a->focus - A_RECORD : a->scroll;
+        select_record(a, index + (key == VK_UP ? -1 : 1));
+        return;
+    }
+    if (a->view == V_ARCHIVE || a->view == V_PLAYBACK) {
+        if (key == VK_UP || key == VK_DOWN) { scroll_page(a, key == VK_UP ? -1 : 1); return; }
+        if (key == VK_HOME || key == VK_END) { scroll_page(a, key == VK_HOME ? -REPLAY_LIMIT : REPLAY_LIMIT); return; }
+    }
+    if (a->view == V_PLAYBACK) {
+        if (ch == ' ') { run_action(a, A_AUTOPLAY); return; }
+        if (key == VK_LEFT || key == VK_RIGHT) { scroll_page(a, key == VK_LEFT ? -1 : 1); return; }
+    }
     if (a->view == V_DIFFICULTY && (ch == '1' || ch == '2')) {
         set_difficulty(a, ch == '1' ? DIFFICULTY_EASY : DIFFICULTY_HARD);
         return;
@@ -782,6 +882,10 @@ static void update_time(TuiApp *a)
         sound_play(a->next_cue);
     }
     if (a->reached_end && a->now >= a->finish_at) { update_round_result(a); }
+    if (a->view == V_PLAYBACK && a->autoplay_at && a->now >= a->autoplay_at) {
+        a->autoplay_at = a->now + REPLAY_MS;
+        set_replay_step(a, a->replay_step + 1);
+    }
     base = tui_base_view(a);
     switch (base) {
         case V_ARENA:
@@ -805,6 +909,7 @@ static void app_step(TuiApp *a)
     if (a->dirty || a->now >= a->repaint_at) {
         if (!tc_begin(a->focus)) { a->quitting = 1; return; }
         a->scroll = ui_min(ui_max_scroll(a), a->scroll);
+        if (a->view == V_ARCHIVE && a->focus >= A_RECORD) { select_record(a, a->focus - A_RECORD); }
         tui_draw(a);
         tc_present();
         a->dirty = 0;
@@ -823,7 +928,9 @@ static void app_step(TuiApp *a)
         if (a->view == V_EXIT) { a->quitting = 1; return; }
         if (a->reached_end && (event.target == A_SUBMIT || event.target == A_ADVANCE)) { update_round_result(a); return; }
         if (a->reached_end) { return; }
-        a->focus = event.target;
+        if (a->view != V_ARCHIVE || (event.target != A_SCROLL_UP && event.target != A_SCROLL_DOWN)) {
+            a->focus = event.target;
+        }
         run_action(a, event.target);
     } else if (event.kind == TC_SCROLL) { scroll_page(a, event.scroll); }
 }

@@ -361,6 +361,7 @@ void tc_pixel(int x, int y, unsigned glyph, int foreground, int background)
 {
     int width = glyph_width(glyph);
     if (!width || x < 0 || x + width > con.w || y < 0 || y >= con.h) { return; }
+    if (background == TC_KEEP_BG) { background = con.frame[y][x].bg; }
     erase_span(x, y);
     if (width == 2) { erase_span(x + 1, y); }
     con.frame[y][x] = (Cell){ glyph, (unsigned char)foreground, (unsigned char)background, (unsigned char)width };

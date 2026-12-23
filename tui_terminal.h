@@ -4,6 +4,7 @@
 #include <stdint.h>
 
 enum TcColor {
+    TC_KEEP_BG = -1, /* Overlay a glyph on the existing cell background. */
     TC_BLACK, TC_COAL, TC_PANEL, TC_INDIGO, TC_EDGE, TC_MUTED, TC_SOFT,
     TC_PAPER, TC_WHITE, TC_CYAN, TC_BRIGHT, TC_LILAC, TC_FLARE,
     TC_DANGER, TC_WINE, TC_MINT, TC_JADE, TC_SLATE,

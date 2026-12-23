@@ -128,12 +128,16 @@ static void footer(const TuiApp *a, Layout l)
         return;
     }
     switch (a->view) {
-        case V_HOME: keys = "方向键 / 鼠标 选择   Enter 开始"; break;
+        case V_HOME: keys = "方向键 / 鼠标   Enter 开始   R 回放"; break;
         case V_ARENA: keys = "Enter 提交   / 指令   Esc 返回"; break;
         case V_CLASSIC: keys = "Enter 提交   Backspace 退格"; break;
         case V_NAME: keys = "回车确认   Backspace 退格"; break;
         case V_SETTINGS: keys = "F8 音乐   F9 音效   F7 动效"; break;
-        case V_HELP: case V_STATUS: case V_LEADERS: case V_PROFILE:
+        case V_LEADERS: keys = "← → 切换分组   R 回放   Esc 返回"; break;
+        case V_ARCHIVE: keys = "↑ ↓ 选择   Enter 回放   Esc 返回"; break;
+        case V_PLAYBACK: keys = "← → 单步   空格 播放/暂停   Esc 列表"; break;
+        case V_DUEL_END: case V_ROUND: keys = "Enter 确认   R 回放   Esc 大厅"; break;
+        case V_HELP: case V_STATUS: case V_PROFILE:
             keys = "滚轮 / PgUp / PgDn 翻页   Esc 返回"; break;
         case V_TABLE: keys = "0–F 选择字符   Enter 确认   Esc 返回"; break;
         default: keys = "Enter 确认   Esc 返回"; break;
@@ -167,13 +171,12 @@ static void opening(const TuiApp *a, Layout l)
 
 static const char *const menu_name[10] = {
     "退出", "经典猜数", "密码破译", "三关试炼", "双人对战",
-    "排行榜", "十六进制表", "玩法说明", "个人档案", "经典 HEX"
+    "榜单与回放", "十六进制表", "玩法说明", "个人档案", "经典 HEX"
 };
 
 static void menu_chip(TcRect box, int item)
 {
     int state = tc_target(box, A_MENU_NUM + item);
-    int bg = TC_BLACK;
     int x = box.x, y = box.y + (box.h-1)/2;
     int pad = box.w >= 20 ? 2 : 1;
     if (state) {
@@ -182,12 +185,11 @@ static void menu_chip(TcRect box, int item)
             int shade = TC_FOCUS + i * 15 / (box.w-1);
             tc_pixel(x+i, y, ' ', shade, shade);
         }
-        tc_pixel(x, y, 0x258c, TC_CYAN, TC_FOCUS);
-        if (box.w >= 19) { tc_pixel(x+box.w-2, y, '>', TC_BRIGHT, TC_FOCUS+14); }
+        tc_pixel(x, y, 0x258c, TC_CYAN, TC_KEEP_BG);
+        if (box.w >= 19) { tc_pixel(x+box.w-2, y, '>', TC_BRIGHT, TC_KEEP_BG); }
     }
-    tc_pixel(x+pad, y, '0' + item, state ? TC_BRIGHT : TC_GLOW5,
-             state ? TC_FOCUS + pad*15/(box.w-1) : bg);
-    tc_text(x+pad+3, y, box.w-pad-3, state ? TC_WHITE : TC_PAPER, bg, menu_name[item]);
+    tc_pixel(x+pad, y, '0' + item, state ? TC_BRIGHT : TC_GLOW5, TC_KEEP_BG);
+    tc_text(x+pad+3, y, box.w-pad-3, state ? TC_WHITE : TC_PAPER, TC_KEEP_BG, menu_name[item]);
 }
 
 static void home(const TuiApp *a, Layout l)

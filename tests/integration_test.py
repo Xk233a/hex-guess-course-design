@@ -54,6 +54,7 @@ def run(seed, lines, data_dir, env_dir=None):
         stderr=subprocess.STDOUT,
         cwd=str(data_dir),
         env=env,
+        timeout=20,
     )
     output = completed.stdout.decode("utf-8", errors="replace")
     assert completed.returncode == 0, (completed.returncode, output)
@@ -62,6 +63,248 @@ def run(seed, lines, data_dir, env_dir=None):
 
 def assert_ok(description):
     print("PASS", description)
+
+
+def records(directory, filename="replays.txt"):
+    lines = pathlib.Path(directory, filename).read_text(encoding="utf-8").splitlines()
+    return [line.split("|") for line in lines]
+
+
+def profile_fields(directory):
+    lines = pathlib.Path(directory, "profile.txt").read_text(encoding="utf-8").splitlines()
+    return dict(line.split("=", 1) for line in lines)
+
+
+def quick_win_seconds(board, score, attempts, mode, name):
+    # time(NULL) may advance by one second during piped input.
+    matches = [row for row in (line.split("|") for line in board.splitlines())
+               if row[:2] == [str(score), str(attempts)] and row[3:] == ["0", "0", mode, name]]
+    assert len(matches) == 1, board
+    seconds = int(matches[0][2])
+    assert 0 <= seconds < 10, seconds
+    return seconds
+
+
+def test_scoreboards():
+    modes = ["简单模式", "困难模式", "闯关三关·简单", "闯关三关·困难", "双人对战·简单", "双人对战·困难"]
+    with tempfile.TemporaryDirectory() as d:
+        board = pathlib.Path(d, "leaderboard.txt")
+        old = [f"{i}|3|9|0|0|{modes[0]}|Old{i}" for i in range(70)]
+        old += [f"{i}|3|9|0|0|{mode}|Test{i}" for mode in modes[1:] for i in range(1, 8)]
+        old += ["120|1|3|0|0|旧标签|元老"]
+        original = "\r\n".join(old).encode("utf-8")
+        board.write_bytes(original)
+        out = run(123, ["5", "0"], d)
+        assert all(title in out for title in ("单局 · 简单", "三关 · 困难", "对战 · 简单", "历史成绩", "元老"))
+        assert board.read_bytes() == original
+        run(123, ["2", "1", "New", next(secrets_for(123)), "0"], d)
+        rows = records(d, board.name)
+        assert len(rows) == 31 and rows[-1][-2:] == ["旧标签", "元老"]
+        for mode in modes:
+            scores = [int(row[0]) for row in rows if row[5] == mode]
+            assert scores == ([155, 69, 68, 67, 66] if mode == modes[0] else [7, 6, 5, 4, 3])
+        assert_ok("完整扫描旧榜，六组各留前五，未知标签单列")
+
+    with tempfile.TemporaryDirectory() as d:
+        board = pathlib.Path(d, "leaderboard.txt")
+        bad = "999|1|1|0|0|简单模式|Corrupt"
+        rows = ["x" * 255 + bad, bad + "\x00", bad + "|extra", bad + "x" * 32,
+                "100|2|8|0|0|简单模式|Slow", "100|2|1|0|0|简单模式|Fast",
+                "100|1|9|0|0|简单模式|Fewer", "100|2|1|0|0|简单模式|Alpha"]
+        board.write_bytes(("\n".join(rows) + "\n" + bad).encode("utf-8") + b"\xed\xa0\x80\n")
+        out = run(123, ["5", "0"], d)
+        assert "Corrupt" not in out and "\ufffd" not in out
+        assert out.index("Fewer") < out.index("Alpha") < out.index("Fast") < out.index("Slow")
+        assert_ok("跳过损坏及超长榜单行，同分按机会、时间和名称排序")
+
+    with tempfile.TemporaryDirectory() as d:
+        run(123, ["2", "1", "Host", next(secrets_for(123)), "0"], d)
+        old = {p: p.read_bytes() for p in pathlib.Path(d).glob("*.txt")}
+        for path in old:
+            path.with_suffix(".txt.tmp").mkdir()
+        out = run(456, ["2", "1", next(secrets_for(456)), "0"], d)
+        assert "无法写入排行榜文件" in out and "无法写入回放文件" in out
+        assert "无法写入个人统计文件" in out
+        assert all(path.read_bytes() == content for path, content in old.items())
+        assert_ok("临时文件写入失败时保留已有档案、榜单和回放")
+
+    with tempfile.TemporaryDirectory() as d:
+        nested = pathlib.Path(d, "我的存档🎲")
+        nested.mkdir()
+        run(123, ["2", "1", "小林", next(secrets_for(123)), "0"], d, env_dir=nested)
+        out = run(123, ["5", "R", "1", "0", "0"], d, env_dir=str(nested) + os.sep)
+        assert "小林" in out and "得分 155" in out and profile_fields(nested)["games"] == "1"
+        assert not list(nested.glob("*.tmp")) and not list(pathlib.Path(d).glob("*.txt"))
+        out = run(123, ["2", "1", "长路径", next(secrets_for(123)), "0"], d, env_dir="x" * 600)
+        assert "无法写入个人统计文件" in out and "无法读取回放文件" in out
+        assert not list(pathlib.Path(d).glob("*.txt"))
+        assert_ok("中文和表情路径兼容，过长路径不截断也不回落到默认目录")
+
+
+def test_replays():
+    with tempfile.TemporaryDirectory() as d:
+        out = run(29450, ["r", "0"], d)
+        assert "暂无回放" in out and not list(pathlib.Path(d).iterdir())
+        run(29450, ["2", "1", " 测|试 ", "AB", "AAA", "STATUS", "HINT", "125", "125", "1f2", "0"], d)
+        row, = records(d)
+        assert row[0] == "R1" and row[2:7] == ["0", "1", "0", "测试", "1F2"] and row[8] == "4"
+        assert [step.split(":")[1] for step in row[9:]] == ["H", "125", "125", "1F2"]
+        times = [int(step.split(":")[0]) for step in row[9:]]
+        assert times == sorted(times) and 0 <= times[0] <= times[-1] <= int(row[7])
+        before = {p: (p.read_bytes(), p.stat().st_mtime_ns) for p in pathlib.Path(d).glob("*.txt")}
+        out = run(29450, ["REPLAY", "x", "2", "1", "", "", "p", "", "", "B", "0", "5", "0"], d)
+        assert out.count("无效的回放编号") == 2 and "第 1 位是 1" in out
+        assert out.count("第 2/4 步") == 2 and out.count("125   +o-   重复") == 2
+        assert "1F2" not in out.split("第 4/4 步")[0] and "答案 1F2  得分 102" in out
+        run(29450, ["r", "1"], d)  # EOF while browsing must not rewrite a profile.
+        assert before == {p: (p.read_bytes(), p.stat().st_mtime_ns) for p in pathlib.Path(d).glob("*.txt")}
+        assert_ok("空回放、中文名称、提示与重复、前进回退和只读浏览")
+
+    with tempfile.TemporaryDirectory() as d:
+        gen = secrets_for(130)
+        a, b, c = next(gen), next(gen), next(gen)
+        wrong = wrong_guesses(a, 1)[0]
+        run(130, ["2", "1", "Tester", wrong, "RESTART", "HINT", b, "2", "1",
+                  wrong_guesses(c, 1)[0], "MENU", "0"], d)
+        row, = records(d)
+        assert row[6] == b and row[8] == "2" and row[9].endswith(":H")
+        assert profile_fields(d)["games"] == "1"
+        assert_ok("重开丢弃旧步骤，中止不记录回放")
+
+    with tempfile.TemporaryDirectory() as d:
+        gen = secrets_for(305)
+        a, b, c, e = [next(gen) for _ in range(4)]
+        out = run(305, ["3", "2", "Runner", "HINT", *wrong_guesses(a, 5), "Y", b, c, e,
+                         "r", "4", "", "", "", "", "0", "0"], d)
+        rows = records(d)
+        assert [r[2:5] for r in rows] == [["1", str(i), "1"] for i in (3, 2, 1, 1)]
+        assert [r[6] for r in rows] == [e, c, b, a]
+        assert rows[-1][8] == "5" and all(not op.endswith(":H") for op in rows[-1][9:])
+        assert f"回放结束  答案 {a}  得分 0" in out and "第 5/5 步" in out
+        assert records(d, "leaderboard.txt")[0][:2] == ["420", "8"]
+        assert_ok("困难闯关保存失败和复活两次回合，计入总机会")
+
+    with tempfile.TemporaryDirectory() as d:
+        secrets = list(itertools.islice(secrets_for(995), 23))
+        assert len(secrets) == 23
+        lines = ["2", "1", "History", secrets[0]]
+        for secret in secrets[1:]:
+            lines += ["2", "1", secret]
+        run(995, lines + ["0"], d)
+        rows = records(d)
+        assert [r[6] for r in rows] == secrets[-20:][::-1] and len(rows) == 20
+        out = run(995, ["r", "21", "20", "", "0", "0"], d)
+        assert "无效的回放编号" in out and f"答案 {secrets[3]}" in out
+        assert_ok("跨进程读取最近 20 个回合，按完成顺序淘汰最旧记录")
+
+    with tempfile.TemporaryDirectory() as d:
+        path = pathlib.Path(d, "replays.txt")
+        prefix = "R1|2024-02-29 23:59|0|1|0|Valid|1F2|21|"
+        good = prefix + "3|0:H|9:125|21:1F2"
+        invalid = [prefix + steps for steps in (
+            "1|0:125", "2|1:1F2|2:125", "2|18:H|17:1F2", "1|22:1F2", "0", "1|0:112",
+            "1|0:Z12", "2|0:H", "1|0:1F2|1:125", "4|0:H|1:H|2:H|3:1F2", "1|x:1F2",
+            "9" + "|1:125" * 9, "999999999|1:1F2", "1|1:1F2|", "1|0:+12")]
+        invalid += [good.replace(old, new) for old, new in (
+            ("R1", "R2"), ("2024", "2023"), ("23:59", "24:00"), ("|1F2|", "|111|"),
+            ("|0|1|0|", "|0|1|1|"), ("|0|1|0|", "|7|1|0|"), ("|0|1|0|", "|1|4|0|"),
+            ("|0|1|0|", "|2|2|0|"), ("Valid", ""), ("Valid", "x" * 32), ("Valid", "A\x1bB"))]
+        invalid += ["x" * 255 + good, good + "\x00"]
+        body = "\n".join(invalid).replace("Valid", "Invalid").encode("utf-8")
+        body += b"\r\n" + good.replace("Valid", "Invalid").encode("utf-8").replace(b"Invalid", b"\xffInvalid")
+        path.write_bytes(body + b"\r\n" + good.encode("utf-8"))
+        out = run(123, ["R", "1", "", "", "0", "0"], d)
+        assert "Invalid" not in out and out.count("Valid") == 1 and "第 2/3 步  9 秒" in out
+        assert "答案 1F2  得分 118  用时 21 秒" in out
+        run(123, ["2", "1", "Fresh", next(secrets_for(123)), "0"], d)
+        assert [row[5] for row in records(d)] == ["Fresh", "Valid"]
+        assert_ok("回放过滤损坏行、非法日期、超限操作、时间倒退和未完局")
+
+
+def duel_lines(seed, winners, owner="Alice", hard=False):
+    """按每局胜者构造双方输入。平局使用双方失败，避免依赖机器计时。"""
+    lines = ["series", "2" if hard else "1", owner, "Alice", "Bob"]
+    gen = secrets_for(seed)
+    played = []
+    for index, winner in enumerate(winners):
+        if index:
+            lines.append("")  # 开始下一局
+        for turn in range(2):
+            player = (index + turn) % 2 + 1
+            secret = next(gen)
+            if turn:
+                lines.append("")  # 完成交接
+            if not winner:
+                lines.extend(wrong_guesses(secret, 5 if hard else 8))
+            else:
+                if player != winner:
+                    lines.extend(wrong_guesses(secret, 1))
+                lines.append(secret)
+            played.append((str(index + 1), ("Alice", "Bob")[player - 1], secret))
+    return lines, played
+
+
+def test_series():
+    with tempfile.TemporaryDirectory() as d:
+        lines, played = duel_lines(104, [1, 1])
+        out = run(104, lines + ["0"], d)
+        assert out.count("双人对战结果") == 2 and "系列赛冠军：Alice" in out
+        assert "第 2 局 · 玩家 2 先手 · 比分 1 : 0" in out
+        assert "系列赛比分  Alice 2 : 0 Bob" in out
+        assert out.count("对战冠军") == 1 and out.index("对战冠军") > out.index("第 2 局")
+        rows = records(d)
+        assert all(row[2] == "3" for row in rows)
+        assert [(r[3], r[5], r[6]) for r in rows] == played[::-1]
+        assert profile_fields(d)["games"] == "2" and int(profile_fields(d)["achievements"]) & 32
+        assert_ok("三局两胜 2 比 0，次局换先手，回放按实际出手顺序保存")
+
+    with tempfile.TemporaryDirectory() as d:
+        lines, played = duel_lines(229, [2, 1, 2], owner="Bob", hard=True)
+        lines[0] = "S"
+        out = run(229, lines + ["0"], d)
+        assert "第 3 局 · 玩家 1 先手 · 比分 1 : 1" in out and "系列赛冠军：Bob" in out
+        assert "系列赛比分  Alice 1 : 2 Bob" in out and out.count("对战冠军") == 1
+        assert [(r[3], r[5], r[6]) for r in records(d)] == played[::-1]
+        board = records(d, "leaderboard.txt")
+        assert len(board) == 5 and all(row[5] == "双人对战·困难" for row in board)
+        profile = profile_fields(d)
+        assert profile["games"] == profile["wins"] == "3" and profile["total_score"] == "405"
+        assert int(profile["achievements"]) & 32
+        assert_ok("困难系列赛决胜局，玩家 2 夺冠，按本人回合更新档案")
+
+    with tempfile.TemporaryDirectory() as d:
+        lines, played = duel_lines(611, [1, 0, 2, 2])
+        out = run(611, lines + ["0"], d)
+        assert "本局平局，不计胜场" in out and "第 3 局 · 玩家 1 先手 · 比分 1 : 0" in out
+        assert "第 4 局 · 玩家 2 先手 · 比分 1 : 1" in out and "系列赛冠军：Bob" in out
+        assert [(r[3], r[5], r[6]) for r in records(d)] == played[::-1]
+        profile = profile_fields(d)
+        assert profile["games"] == "4" and profile["wins"] == "3"
+        assert not (int(profile["achievements"]) & 32)
+        assert_ok("平局加赛到第四局，单局胜者未获得整场冠军成就")
+
+    with tempfile.TemporaryDirectory() as d:
+        gen = secrets_for(717)
+        a, _, c = next(gen), next(gen), next(gen)
+        run(717, ["S", "1", "Alice", "Alice", "Bob", a, "MENU", "0"], d)
+        run(717, ["4", "1", "Alice", "Bob", a, "", "MENU", "0"], d)
+        assert not pathlib.Path(d, "replays.txt").exists()
+        assert not pathlib.Path(d, "leaderboard.txt").exists() and profile_fields(d)["games"] == "0"
+        out = run(717, ["S", "1", "Alice", "Bob", a, "", "RESTART", *wrong_guesses(c, 1), c,
+                        "", next(gen), "MENU", "0"], d)
+        assert "第 2 局" in out and "本局未保存" in out and "系列赛冠军：" not in out
+        assert [row[6] for row in records(d)] == [c, a]
+        assert len(records(d, "leaderboard.txt")) == 2 and profile_fields(d)["games"] == "1"
+        assert not (int(profile_fields(d)["achievements"]) & 32)
+        assert_ok("交接和后手可中止，重开只留最终回合，已完成局继续保留")
+
+    with tempfile.TemporaryDirectory() as d:
+        lines, played = duel_lines(188, [1], owner="Host")
+        out = run(188, lines + ["MENU", "0"], d)
+        assert "保留已完成的对局" in out and "系列赛冠军：" not in out
+        assert [r[6] for r in records(d)] == [turn[2] for turn in played[::-1]]
+        assert profile_fields(d)["games"] == "0"
+        assert_ok("局间主动结束不产生冠军，不影响旁观者的个人档案")
 
 
 def main():
@@ -82,7 +325,7 @@ def main():
         assert "密码大师" in out and "|    1 | Tester" in out
         board = pathlib.Path(d, "leaderboard.txt").read_text(encoding="utf-8")
         profile = pathlib.Path(d, "profile.txt").read_text(encoding="utf-8")
-        assert "155|1|0|0|0|简单模式|Tester" in board
+        quick_win_seconds(board, 155, 1, "简单模式", "Tester")
         assert "wins=1" in profile and "best_score=155" in profile
         assert_ok("胜利、评分、成就、个人统计和排行榜")
 
@@ -130,7 +373,7 @@ def main():
     with tempfile.TemporaryDirectory() as d:
         gen = secrets_for(999)
         s1, s2 = next(gen), next(gen)
-        lines = ["4", "1", "Alice", "Alice", "Bob", s1, ""] + wrong_guesses(s2) + ["0"]
+        lines = ["4", "1", "Alice", "", "Bob", s1, ""] + wrong_guesses(s2) + ["0"]
         out = run(999, lines, d)
         assert "双人对战结果" in out and "胜者：Alice" in out
         assert "对战冠军" in out
@@ -221,7 +464,7 @@ def main():
         assert "最终综合分  : 140（段位：钻石）" in out
         board = pathlib.Path(d, "leaderboard.txt").read_text(encoding="utf-8")
         profile = pathlib.Path(d, "profile.txt").read_text(encoding="utf-8")
-        assert "140|1|0|0|0|困难模式|HardWin" in board
+        quick_win_seconds(board, 140, 1, "困难模式", "HardWin")
         assert "games=1" in profile and "wins=1" in profile
         assert "best_score=140" in profile and "achievements=15" in profile
         assert_ok("困难模式提示不可用、不扣机会、一次猜中 140 分")
@@ -237,7 +480,7 @@ def main():
         board = pathlib.Path(d, "leaderboard.txt").read_text(encoding="utf-8")
         profile = pathlib.Path(d, "profile.txt").read_text(encoding="utf-8")
         assert board.count("|Restarter") == 1
-        assert "155|1|0|0|0|简单模式|Restarter" in board
+        quick_win_seconds(board, 155, 1, "简单模式", "Restarter")
         assert "games=1" in profile and "wins=1" in profile
         assert "total_score=155" in profile and "best_score=155" in profile
         assert_ok("RESTART 立即重开且丢弃的进度不写入统计和排行榜")
@@ -249,7 +492,7 @@ def main():
         assert "闯关成功：三关全部完成" in out
         assert "难度: 困难模式" in out and "累计得分: 420" in out
         board = pathlib.Path(d, "leaderboard.txt").read_text(encoding="utf-8")
-        assert "420|3|0|0|0|闯关三关·困难|HardHero" in board
+        quick_win_seconds(board, 420, 3, "闯关三关·困难", "HardHero")
         assert_ok("困难模式闯关三关累计 420 分并记录难度")
 
     with tempfile.TemporaryDirectory() as d:
@@ -258,16 +501,20 @@ def main():
         lines = ["4", "2", "Duelist", "Duelist", "Rival", s1, "", s2, "0"]
         out = run(8080, lines, d)
         assert "本场难度：困难模式" in out
-        assert "双人对战结果" in out and "本场双人对战平局。" in out
+        assert "双人对战结果" in out
         assert "1/5" in out and "1/8" not in out
-        assert "对战冠军" not in out
         board = pathlib.Path(d, "leaderboard.txt").read_text(encoding="utf-8")
         profile = pathlib.Path(d, "profile.txt").read_text(encoding="utf-8")
-        assert "140|1|0|0|0|双人对战·困难|Duelist" in board
-        assert "140|1|0|0|0|双人对战·困难|Rival" in board
+        t1 = quick_win_seconds(board, 140, 1, "双人对战·困难", "Duelist")
+        t2 = quick_win_seconds(board, 140, 1, "双人对战·困难", "Rival")
+        if t1 == t2:
+            assert "本场双人对战平局。" in out
+        else:
+            assert "本场双人对战胜者：" + ("Duelist" if t1 < t2 else "Rival") in out
         assert "games=1" in profile and "wins=1" in profile
-        assert "achievements=15" in profile
-        assert_ok("困难模式双人对战双方各 5 次机会、平局与记录")
+        assert ("对战冠军" in out) == (t1 < t2)
+        assert int(profile_fields(d)["achievements"]) == (47 if t1 < t2 else 15)
+        assert_ok("困难模式双人对战双方各 5 次机会，按实际用时判平局或胜负")
 
     with tempfile.TemporaryDirectory() as d:
         gen = secrets_for(8181)
@@ -285,14 +532,19 @@ def main():
     with tempfile.TemporaryDirectory() as d:
         gen = secrets_for(8282)
         s1, s2 = next(gen), next(gen)
-        lines = ["4", "2", "Host", "Alice", "Bob"]
+        lines = ["4", "2", "玩家2", "", ""]
         lines += wrong_guesses(s1, 5) + [""] + wrong_guesses(s2, 5) + ["0"]
         out = run(8282, lines, d)
         assert "双方均未能破译，本场平局。" in out
         assert "本场双人对战胜者" not in out
+        assert [row[5] for row in records(d)] == ["访客", "玩家2"]
+        assert profile_fields(d)["games"] == "1"
         assert not pathlib.Path(d, "leaderboard.txt").exists()
         assert_ok("双人均未破译时按平局结算")
 
+    test_scoreboards()
+    test_replays()
+    test_series()
     print("ALL INTEGRATION CHECKS PASSED")
 
 

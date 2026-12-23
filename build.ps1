@@ -1,6 +1,7 @@
 [CmdletBinding()]
 param(
     [switch]$Test,
+    [switch]$TestTui,
     [switch]$ClassroomMusic
 )
 
@@ -50,7 +51,7 @@ if ((Test-Path build/music_room.wav) -and (Test-Path build/music_game.wav)) {
 & windres @resourceFlags -i audio.rc -o build/audio.o
 if ($LASTEXITCODE -ne 0) { throw "Audio resource compilation failed." }
 $objects = @("build/base.o", "build/audio.o")
-foreach ($name in @("extension", "classic_bridge", "tui_terminal", "tui_art", "tui_views", "tui_arena", "tui_pages", "tui_app", "tui_sound")) {
+foreach ($name in @("extension", "records", "storage", "classic_bridge", "tui_terminal", "tui_art", "tui_views", "tui_arena", "tui_pages", "tui_app", "tui_sound")) {
     $object = "build/$name.o"
     & gcc @flags -c "$name.c" -o $object
     if ($LASTEXITCODE -ne 0) { throw "$name.c compilation failed." }
@@ -68,7 +69,7 @@ if ($LASTEXITCODE -ne 0) {
 
 Write-Host "Build finished: $exe"
 
-if ($Test) {
+if ($Test -or $TestTui) {
     Write-Host "Running extension selftest..."
     & ".\$exe" --selftest
     if ($LASTEXITCODE -ne 0) { throw "Extension selftest failed." }
@@ -84,6 +85,11 @@ if ($Test) {
         $env:HEXGUESS_EXE = Join-Path $root $exe
         & python tests/integration_test.py
         if ($LASTEXITCODE -ne 0) { throw "Integration tests failed." }
+        if ($TestTui) {
+            Write-Host "Running Windows console interaction tests..."
+            & python tests/tui_test.py
+            if ($LASTEXITCODE -ne 0) { throw "Console interaction tests failed." }
+        }
     } finally {
         if ($null -eq $previousPythonIoEncoding) {
             Remove-Item Env:PYTHONIOENCODING -ErrorAction SilentlyContinue
