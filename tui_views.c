@@ -96,8 +96,12 @@ static void header(const TuiApp *a, Layout l)
     int right = x + l.body.w;
     tc_line(0, y, l.width, ' ', TC_BLACK, TC_BLACK);
     if (a->view == V_HOME) {
-        tc_printf(x, y, l.width >= 82 ? l.body.w-43 : 19, TC_SOFT, TC_BLACK,
-                  "◆  BEST  %03d", a->profile->best_score);
+        int space = l.body.w - (l.width >= 82 ? 42 : l.width >= 56 ? 30 : 13);
+        tc_printf(x, y, space, TC_SOFT, TC_BLACK, "◆ BEST %03d  %s", a->profile->best_score, a->profile->name);
+        tc_target((TcRect){ x, y, space, 1 }, A_PLAYERS);
+    } else if (a->mode == MODE_SPRINT && tui_base_view(a) == V_ARENA) {
+        int seconds = sprint_remaining(&a->sprint, a->now);
+        tc_printf(x, y, 23, seconds <= 10 ? TC_DANGER : TC_CYAN, TC_BLACK, "◆ 剩余 %02d 秒", seconds);
     } else {
         tc_text(x, y, 18, TC_CYAN, TC_BLACK, "◆  HEX GUESS");
     }
@@ -129,15 +133,23 @@ static void footer(const TuiApp *a, Layout l)
     }
     switch (a->view) {
         case V_HOME: keys = "方向键 / 鼠标   Enter 开始   R 回放"; break;
-        case V_ARENA: keys = "Enter 提交   / 指令   Esc 返回"; break;
+        case V_ARENA:
+            keys = a->mode == MODE_LESSON ? "跟随示例   F4 提示   Esc 离开" :
+                   a->mode == MODE_SPRINT ? "Enter 提交   /END 结算   Esc 结束" :
+                   tui_can_save(a) ? "Enter 提交   F6 存档   Esc 返回" : "Enter 提交   / 指令   Esc 返回";
+            break;
+        case V_PLAYERS: keys = "1–4 选择   G 访客   Esc 返回"; break;
+        case V_RESUME: keys = "2 单局   3 三关   Esc 返回"; break;
+        case V_DAILY: case V_SPRINT: keys = "Enter 开始   Esc 返回"; break;
         case V_CLASSIC: keys = "Enter 提交   Backspace 退格"; break;
         case V_NAME: keys = "回车确认   Backspace 退格"; break;
-        case V_SETTINGS: keys = "F8 音乐   F9 音效   F7 动效"; break;
+        case V_SETTINGS: keys = "T 主题   F 闪烁   F7 动效   Esc 返回"; break;
         case V_LEADERS: keys = "← → 切换分组   R 回放   Esc 返回"; break;
         case V_ARCHIVE: keys = "↑ ↓ 选择   Enter 回放   Esc 返回"; break;
         case V_PLAYBACK: keys = "← → 单步   空格 播放/暂停   Esc 列表"; break;
-        case V_DUEL_END: case V_ROUND: keys = "Enter 确认   R 回放   Esc 大厅"; break;
-        case V_HELP: case V_STATUS: case V_PROFILE:
+        case V_DUEL_END: case V_ROUND: case V_SPRINT_END: keys = "Enter 确认   R 回放   Esc 大厅"; break;
+        case V_PROFILE: keys = "P 切换玩家   滚轮翻页   Esc 返回"; break;
+        case V_HELP: case V_STATUS:
             keys = "滚轮 / PgUp / PgDn 翻页   Esc 返回"; break;
         case V_TABLE: keys = "0–F 选择字符   Enter 确认   Esc 返回"; break;
         default: keys = "Enter 确认   Esc 返回"; break;
@@ -161,9 +173,9 @@ static void opening(const TuiApp *a, Layout l)
                  ui_max(0, 460 - (int)age), 460, TC_CYAN, TC_GLOW1, TC_BLACK);
         return;
     }
-    y += art_wordmark((TcRect){ x, y, width, l.height >= 22 ? 4 : 1 }, age, a->reduced);
+    y += art_wordmark((TcRect){ x, y, width, l.height >= 22 ? 4 : 1 }, age, a->reduced || !a->settings.flash);
     art_heroine((TcRect){ x, y, width, l.height - y - 4 },
-                TC_BLACK, HEROINE_SCAN, age, a->reduced);
+                TC_BLACK, HEROINE_SCAN, age, a->reduced || !a->settings.flash);
     tc_meter((l.width - meter_width) / 2, l.height - 4, meter_width, complete, 100, TC_CYAN, TC_GLOW1, TC_BLACK);
     ui_button((TcRect){ (l.width - 22) / 2, l.height - 2, 22, 1 }, A_ADVANCE,
               "PRESS ANY KEY", BUTTON_PLAIN);
@@ -207,18 +219,31 @@ static void home(const TuiApp *a, Layout l)
     int content_h = title_h + gap + 4*spacing + 1;
     int y = b.y + (b.h - content_h) / 2;
     int i;
-    art_wordmark((TcRect){ x, y, menu_w, title_h }, a->now, a->reduced);
+    art_wordmark((TcRect){ x, y, menu_w, title_h }, a->now, a->reduced || !a->settings.flash);
     y += title_h + gap;
     for (i = 0; i < 10; i++) {
         int row = y + (i%5)*spacing;
         menu_chip((TcRect){ x + (i/5)*(col_w+3), row, col_w, 1 }, grid[i]);
+    }
+    {
+        const int ids[] = { A_DAILY, A_SPRINT, A_LESSON, A_RESUME, A_PLAYERS };
+        const char *const compact[] = { "D 每日", "T 限时", "L 教学", "C 续玩", "P 玩家" };
+        const char *const labels[] = { "D 每日挑战", "T 限时连胜", "L 新手教学", "C 存档续玩", "P 切换玩家" };
+        int width = ui_min(b.w, 86), at = b.x + (b.w - width) / 2;
+        for (i = 0; i < 5; i++) {
+            int left = at + width * i / 5, right = at + width * (i + 1) / 5;
+            TcRect button = { left, l.height - 2, right - left - 1, 1 };
+            int state = tc_target(button, ids[i]);
+            ui_tag(left, button.y, button.w, width >= 60 ? labels[i] : compact[i],
+                   state ? TC_WHITE : TC_CYAN, state ? TC_INDIGO : TC_COAL);
+        }
     }
     if (portrait) {
         TcRect r = { b.x + b.w - portrait, b.y, portrait, b.h };
         int state = tc_target(r, A_GREET);
         int greet = a->greet_at && a->now - a->greet_at < 1250;
         art_heroine(r, TC_BLACK, greet ? HEROINE_GREET : state ? HEROINE_SCAN : HEROINE_IDLE,
-                    a->now, a->reduced);
+                    a->now, a->reduced || !a->settings.flash);
     }
 }
 
@@ -245,6 +270,8 @@ void tui_draw(const TuiApp *a)
     header(a, l);
     switch (a->view) {
         case V_HOME: home(a, l); break;
+        case V_PLAYERS: case V_RESUME: case V_DAILY: case V_SPRINT: case V_SPRINT_END:
+            ui_challenges(a, l); break;
         case V_ARENA: case V_CLASSIC: ui_arena(a, l); break;
         case V_ROUND: case V_CLASSIC_END: ui_result(a, l); break;
         default: ui_pages(a, l); break;

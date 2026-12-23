@@ -85,7 +85,7 @@ def start_game(stack, console, directory, motion):
 
 
 @contextmanager
-def game(directory, width, height, motion=False):
+def game(directory, width, height, motion=False, players=False):
     """把输入输出连接到独立控制台，所有句柄均在断言失败后释放。"""
     with ExitStack() as stack:
         reader, writer = os.pipe()
@@ -117,7 +117,10 @@ def game(directory, width, height, motion=False):
         process = start_game(stack, console, directory, motion)
         wait = api("WaitForSingleObject", DWORD, HANDLE, DWORD)
         try:
-            screen.expect("榜单与回放", "密码破译")
+            if players:
+                screen.expect("切换玩家", "访客")
+            else:
+                screen.expect("榜单与回放", "密码破译")
             yield screen
             screen.send("0")
             assert wait(process, 4000) == 0, "未能正常返回大厅退出"
@@ -289,6 +292,70 @@ def test_matches(directory, width, height, motion):
     print(f"PASS {width}×{height} 单局、分类榜、双人换手、系列赛冠军与闯关结算")
 
 
+def test_challenges(directory):
+    with game(directory, 40, 16) as t:
+        t.click(20, 15)
+        t.expect("新手教学", "输入 3BF")
+        t.go("3BF\r", "第 2/3 步", "错位")
+        t.resize(88, 27)
+        t.expect("猜测历史", "3BF")
+        t.go("\x1bOS", "输入 A3F", "机会 6/8")  # F4
+        t.go("a3f\r", "教学完成", "不计战绩")
+        t.go("\x1b", "榜单与回放")
+        assert not list(directory.glob("*.txt"))
+        t.resize(40, 16)
+        t.go("d", "每日挑战", "开始挑战")
+        t.go("\rAna\r/HINT\r", "机会 7/8")
+        t.go("\x1b", "离开每日挑战")
+        t.go("\x1b[C\r", "榜单与回放")
+        answer = (directory / "save-daily.txt").read_text(encoding="utf-8").splitlines()[1].split("|")[6]
+        t.go("d", "继续今日挑战")
+        t.go("\r", "机会 7/8", "已恢复存档")
+        t.go(answer + "\r", "首次成绩", "连续完成 1 天")
+        t.go("\x1b", "榜单与回放")
+        t.go("d", "今日首次成绩", "练习一局")
+        t.go("\x1b", "榜单与回放")
+        t.go("t\r", "机会 8/8", "限时连胜")
+        t.go("1F2\rF80\r", "320分", "2连胜")
+        t.go("/END\r", "限时结算", "总分 320", "连胜奖励 10")
+        t.go("\x1b", "榜单与回放")
+        assert len((directory / "replays.txt").read_text(encoding="utf-8").splitlines()) == 3
+    print("PASS 鼠标教学、切换宽度、每日续玩与限时连胜")
+
+
+def test_profiles(directory):
+    settings = "\x1b[21~"
+    with game(directory, 40, 16) as t:
+        t.go("p2Ana\r", "榜单与回放", "Ana")
+        t.go(settings + "tf", "青绿", "闪烁 关")
+        t.go("\x1b", "榜单与回放")
+        t.go("21\r125\r1F\x1b[17~", "进度已保存")  # F6
+        path = directory / "player2-save-solo.txt"
+        before = path.read_bytes()
+        t.go("21\r/SAVE\r", "覆盖原来的存档")
+        t.go("\x1b", "机会 8/8")
+        assert path.read_bytes() == before
+        t.go("\x1b", "保存退出")
+        t.go("\x1b[C\r", "榜单与回放")
+        t.go("pg", "访客模式")
+        t.go(settings, "蓝紫", "闪烁 开")
+        t.go("tt", "黑白")
+        t.go("\x1b", "榜单与回放")
+        assert path.read_bytes() == before
+    with game(directory, 40, 16, players=True) as t:
+        t.go("2", "榜单与回放", "Ana")
+        t.go(settings, "青绿", "闪烁 关")
+        t.go("\x1b", "榜单与回放")
+        t.go("c", "存档续玩", "机会 7/8")
+        t.go("2", "已恢复存档", "机会 7/8")
+        assert not path.exists()
+        t.go("2\r", "破译成功", "140  分")
+        t.go("\x1b", "榜单与回放")
+    assert not (directory / "profile.txt").exists()
+    assert not (directory / "tui-settings.txt").exists()
+    print("PASS 档案选择、主题隔离、存档覆盖取消及跨进程恢复输入框")
+
+
 if __name__ == "__main__":
     if not hasattr(kernel, "CreatePseudoConsole"):
         raise SystemExit("当前 Windows 未提供 ConPTY。")
@@ -296,6 +363,9 @@ if __name__ == "__main__":
         raise SystemExit("请先运行 build.ps1。")
     with tempfile.TemporaryDirectory() as tmp:
         test_replay_controls(Path(tmp))
+    for check_case in (test_challenges, test_profiles):
+        with tempfile.TemporaryDirectory() as tmp:
+            check_case(Path(tmp))
     for w, h, motion in [(40, 16, False), (88, 27, True)]:
         with tempfile.TemporaryDirectory() as tmp:
             test_matches(Path(tmp), w, h, motion)

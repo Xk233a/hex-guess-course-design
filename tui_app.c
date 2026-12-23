@@ -69,6 +69,9 @@ View tui_base_view(const TuiApp *a) { return a->depth ? a->back[0].view : a->vie
 const char *tui_mode_name(Mode mode)
 {
     switch (mode) {
+        case MODE_DAILY: return "每日挑战";
+        case MODE_SPRINT: return "限时连胜";
+        case MODE_LESSON: return "新手教学";
         case MODE_ROUTE: return "三关试炼";
         case MODE_DUEL: return "双人对战";
         case MODE_DECIMAL: return "经典猜数";
@@ -86,6 +89,10 @@ const char *tui_name_default(const TuiApp *a)
 {
     if (a->name_stage == NAME_PLAYER1) { return a->profile->name; }
     if (a->name_stage == NAME_PLAYER2) { return duel_guest_name(a->duel_name[0]); }
+    if (a->name_stage == NAME_SLOT && a->slot_choice > 1) {
+        static const char *const defaults[] = { "", "Player", "Player2", "Player3", "Player4" };
+        return defaults[a->slot_choice];
+    }
     return "Player";
 }
 
@@ -102,17 +109,22 @@ static void report_io(const char *message)
     if (report_app) { notify(report_app, message, 1); }
 }
 
-static TuiSettings load_settings(void)
+static TuiSettings load_settings(int slot)
 {
-    TuiSettings settings = { 1, 1, 1, 70 };
-    char line[80];
-    FILE *file = storage_read(SETTINGS_FILE);
+    TuiSettings settings = { 1, 1, 1, 70, 0, 1 };
+    char line[80], path[STORAGE_NAME];
+    FILE *file;
+    if (!slot) { return settings; }
+    storage_name(path, slot, SETTINGS_FILE);
+    file = storage_read(path);
     if (file) {
         while (fgets(line, sizeof(line), file)) {
             char field[32], tail;
             int value;
             if (sscanf(line, "%31[a-z]=%3d %c", field, &value, &tail) != 2 || value < 0 || value > 100) { continue; }
             if (!strcmp(field, "volume")) { settings.volume = value; }
+            else if (value <= 2 && !strcmp(field, "theme")) { settings.theme = value; }
+            else if (value <= 1 && !strcmp(field, "flash")) { settings.flash = value; }
             else if (value <= 1 && !strcmp(field, "music")) { settings.music = value; }
             else if (value <= 1 && !strcmp(field, "effects")) { settings.effects = value; }
             else if (value <= 1 && !strcmp(field, "motion")) { settings.motion = value; }
@@ -124,15 +136,29 @@ static TuiSettings load_settings(void)
 
 static int save_settings(TuiApp *a)
 {
-    FILE *file = storage_stage(SETTINGS_FILE);
+    char path[STORAGE_NAME];
+    FILE *file;
     int ok;
+    if (!a->profile->slot) { return 1; }
+    storage_name(path, a->profile->slot, SETTINGS_FILE);
+    file = storage_stage(path);
     if (file) {
-        ok = fprintf(file, "version=1\nmusic=%d\neffects=%d\nmotion=%d\nvolume=%d\n",
-                     a->settings.music, a->settings.effects, a->settings.motion, a->settings.volume) >= 0;
-        if (storage_commit(SETTINGS_FILE, file, ok)) { return 1; }
+        ok = fprintf(file, "version=2\nmusic=%d\neffects=%d\nmotion=%d\nvolume=%d\ntheme=%d\nflash=%d\n",
+                     a->settings.music, a->settings.effects, a->settings.motion, a->settings.volume,
+                     a->settings.theme, a->settings.flash) >= 0;
+        if (storage_commit(path, file, ok)) { return 1; }
     }
     notify(a, "设置文件无法写入，本次调整仍然有效。", 1);
     return 0;
+}
+
+static void apply_preferences(TuiApp *a)
+{
+    a->settings = load_settings(a->profile->slot);
+    a->music_on = a->settings.music && !(a->options & TUI_MUTE);
+    a->effects_on = a->settings.effects && !(a->options & TUI_MUTE);
+    a->reduced = !a->settings.motion || (a->options & TUI_REDUCE_MOTION);
+    tc_theme(a->settings.theme);
 }
 
 static void change_settings(TuiApp *a, int action)
@@ -147,6 +173,15 @@ static void change_settings(TuiApp *a, int action)
         case A_EFFECTS:
             a->settings.effects = a->effects_on = !a->effects_on;
             message = a->effects_on ? "游戏音效已开启" : "游戏音效已关闭";
+            break;
+        case A_THEME:
+            a->settings.theme = (a->settings.theme + 1) % 3;
+            tc_theme(a->settings.theme);
+            message = a->settings.theme == 1 ? "主题 · 青绿" : a->settings.theme ? "主题 · 黑白" : "主题 · 蓝紫";
+            break;
+        case A_FLASH:
+            a->settings.flash = !a->settings.flash;
+            message = a->settings.flash ? "已允许闪烁" : "已关闭闪烁与粒子";
             break;
         case A_MOTION:
             a->reduced = !a->reduced;
@@ -173,19 +208,151 @@ static void go_home(TuiApp *a)
     go_to(a, V_HOME, A_MENU_NUM + 2);
 }
 
-static void begin_round(TuiApp *a)
+static int read_players(TuiApp *a)
 {
-    game_state_init(&a->game, a->difficulty);
-    generate_secret(a->game.secret);
+    int i, others = 0;
+    for (i = 0; i < PLAYER_SLOTS; ++i) {
+        a->players_loaded[i] = profile_read(&a->players[i], i + 1);
+        if (i && a->players_loaded[i]) { others++; }
+    }
+    return others;
+}
+
+static void startup(TuiApp *a)
+{
+    if (read_players(a)) {
+        int i = 0;
+        while (i < PLAYER_SLOTS - 1 && !a->players_loaded[i]) { i++; }
+        go_to(a, V_PLAYERS, A_SLOT + i + 1);
+    } else { go_home(a); }
+}
+
+static void switch_player(TuiApp *a, const Profile *player)
+{
+    *a->profile = *player;
+    *a->profile_loaded = 1;
+    apply_preferences(a);
+    if (!sound_available()) { a->music_on = a->effects_on = 0; }
+    sound_configure(a->settings.volume, a->music_on, a->effects_on);
+    a->board_id = 0;
+    go_home(a);
+    notify(a, player->slot ? "已切换玩家与个人设置" : "访客模式 · 不写入任何文件", 0);
+    sound_play(FX_SELECT);
+}
+
+static void select_slot(TuiApp *a, int slot)
+{
+    if (*a->profile_loaded && slot == a->profile->slot) { go_home(a); return; }
+    if (!slot) {
+        Profile guest;
+        profile_read(&guest, 0);
+        switch_player(a, &guest);
+    } else if (a->players_loaded[slot - 1]) {
+        switch_player(a, &a->players[slot - 1]);
+    } else {
+        a->slot_choice = slot;
+        a->name_stage = NAME_SLOT;
+        a->name[0] = 0;
+        a->high_surrogate = 0;
+        overlay(a, V_NAME, A_ADVANCE);
+    }
+}
+
+int tui_can_save(const TuiApp *a)
+{
+    return a->profile->slot && (a->mode == MODE_SOLO || a->mode == MODE_ROUTE);
+}
+
+static void show_game(TuiApp *a, const Checkpoint *save)
+{
     a->input[0] = a->command[0] = a->signal[0] = '\0';
     a->command_open = a->command_length = a->input_length = 0;
     a->feedback_on = a->reached_end = a->round_won = 0;
     a->feedback = (GuessFeedback){ 0 };
     a->hint_position = -1;
     a->impact_at = a->cue_at = 0;
-    a->new_achievements = a->board_saved = 0;
+    a->new_achievements = a->board_saved = a->new_record = 0;
     a->signal_color = TC_MUTED;
+    if (save) {
+        a->game = save->round.game;
+        a->difficulty = a->game.difficulty;
+        a->game.start_time = time(NULL) - save->round.result.seconds;
+        a->route = save->route;
+        strcpy(a->input, save->input);
+        a->input_length = (int)strlen(a->input);
+        if (a->game.attempts_used) {
+            ReplayStep *last = &a->game.steps[a->game.attempts_used - 1];
+            if (!last->hint_position) {
+                memcpy(a->feedback.guess, last->guess, 4);
+                memcpy(a->feedback.marks, last->marks, 4);
+                a->feedback_on = 1;
+            }
+        }
+        snprintf(a->signal, sizeof(a->signal), "已恢复存档 · 已用 %d 秒 · F3 查看历史", save->round.result.seconds);
+    }
     go_to(a, V_ARENA, A_SUBMIT);
+}
+
+static void begin_round(TuiApp *a)
+{
+    game_state_init(&a->game, a->difficulty);
+    if (a->mode == MODE_DAILY) { daily_secret(a->day, a->game.secret); }
+    else if (a->mode == MODE_LESSON) { strcpy(a->game.secret, "A3F"); }
+    else { generate_secret(a->game.secret); }
+    show_game(a, NULL);
+}
+
+static void open_saves(TuiApp *a)
+{
+    if (!a->profile->slot) { notify(a, "访客模式没有续玩存档。", 1); return; }
+    a->save_state[0] = checkpoint_load(a->profile, PLAY_SOLO, &a->saves[0]);
+    a->save_state[1] = checkpoint_load(a->profile, PLAY_ROUTE, &a->saves[1]);
+    go_to(a, V_RESUME, a->save_state[0] == 1 ? A_LOAD_SOLO : a->save_state[1] == 1 ? A_LOAD_ROUTE : A_BACK);
+}
+
+static void resume_saved(TuiApp *a, int route)
+{
+    PlayKind kind = route ? PLAY_ROUTE : PLAY_SOLO;
+    Checkpoint save;
+    if (checkpoint_load(a->profile, kind, &save) != 1) { open_saves(a); return; }
+    if (!checkpoint_clear(a->profile, kind)) { return; }
+    a->mode = route ? MODE_ROUTE : MODE_SOLO;
+    a->route_stage = ROUTE_READY;
+    show_game(a, &save);
+    sound_play(FX_SELECT);
+}
+
+static void daily_checkpoint(TuiApp *a)
+{
+    if (a->mode == MODE_DAILY && !a->practice && a->profile->slot && a->game.attempts_used) {
+        checkpoint_store(a->profile, PLAY_DAILY, a->day, NULL, &a->game, a->input);
+    }
+}
+
+static void begin_daily(TuiApp *a)
+{
+    Checkpoint save;
+    int found;
+    a->day = daily_today();
+    if (!daily_valid(a->day)) { notify(a, "无法读取系统日期。", 1); return; }
+    a->practice = a->day <= a->profile->daily_date;
+    if (!a->practice) {
+        found = checkpoint_load(a->profile, PLAY_DAILY, &save);
+        if (found < 0) { notify(a, "每日进度损坏或无法读取。", 1); return; }
+        if (found && save.round.number == a->day) { show_game(a, &save); return; }
+    }
+    begin_round(a);
+}
+
+static void finish_sprint(TuiApp *a)
+{
+    a->new_record = a->sprint.score > a->profile->sprint_best;
+    a->board_saved = sprint_finish(a->profile, &a->sprint);
+    a->cue_at = a->reached_end = a->command_open = 0;
+    a->input_length = 0;
+    a->input[0] = '\0';
+    go_to(a, V_SPRINT_END, A_MENU);
+    sound_play(a->sprint.wins ? FX_WIN : FX_LOSE);
 }
 
 static void begin_classic(TuiApp *a, Mode mode)
@@ -207,10 +374,13 @@ static void start_selected_mode(TuiApp *a)
         a->name[0] = '\0';
         a->high_surrogate = 0;
         go_to(a, V_NAME, A_ADVANCE);
+    } else if (a->mode == MODE_DAILY) {
+        begin_daily(a);
+    } else if (a->mode == MODE_SPRINT) {
+        a->sprint = (Sprint){ .deadline = a->now + SPRINT_SECONDS * 1000u };
+        begin_round(a);
     } else if (a->mode == MODE_ROUTE) {
-        a->level = 1;
-        a->revives = 1;
-        a->total_score = a->total_attempts = a->total_hints = a->total_duplicates = a->total_seconds = 0;
+        a->route = (Route){ .level = 1, .revives = 1 };
         a->new_achievements = a->board_saved = 0;
         a->route_stage = ROUTE_READY;
         go_to(a, V_ROUTE, A_ADVANCE);
@@ -278,7 +448,22 @@ static void submit_name(TuiApp *a)
         return;
     }
     sound_play(FX_SELECT);
-    if (a->name_stage == NAME_PROFILE) {
+    if (a->name_stage == NAME_SLOT || a->name_stage == NAME_PROFILE) {
+        int slot = a->name_stage == NAME_SLOT ? a->slot_choice : a->profile->slot;
+        if (!profile_name_available(slot, name)) {
+            notify(a, "已有同名玩家，请换一个名字。", 1);
+            return;
+        }
+    }
+    if (a->name_stage == NAME_SLOT) {
+        Profile next;
+        if (profile_read(&next, a->slot_choice)) {
+            notify(a, "该位置已有档案，请返回重新选择。", 1);
+            return;
+        }
+        strcpy(next.name, name);
+        if (profile_save(&next)) { switch_player(a, &next); }
+    } else if (a->name_stage == NAME_PROFILE) {
         snprintf(a->profile->name, sizeof(a->profile->name), "%s", name);
         *a->profile_loaded = 1;
         profile_save(a->profile);
@@ -304,12 +489,12 @@ static void route_finish(TuiApp *a)
     memset(&entry, 0, sizeof(entry));
     snprintf(entry.name, sizeof(entry.name), "%s", a->profile->name);
     format_mode_label(entry.mode, "闯关三关", a->difficulty);
-    entry.score = a->total_score;
-    entry.attempts = a->total_attempts;
-    entry.hints = a->total_hints;
-    entry.duplicates = a->total_duplicates;
-    entry.seconds = a->total_seconds;
-    a->board_saved = leaderboard_add(&entry);
+    entry.score = a->route.score;
+    entry.attempts = a->route.attempts;
+    entry.hints = a->route.hints;
+    entry.duplicates = a->route.duplicates;
+    entry.seconds = a->route.seconds;
+    a->board_saved = a->profile->slot && leaderboard_add(&entry);
     a->route_stage = ROUTE_CLEARED;
 }
 
@@ -349,23 +534,55 @@ static void update_round_result(TuiApp *a)
         return;
     }
 
+    a->new_record = a->result.score > a->profile->best_score;
+    if (a->mode == MODE_LESSON) {
+        a->new_record = 0;
+        go_to(a, V_ROUND, A_MENU);
+        sound_play(FX_WIN);
+        return;
+    }
+    if (a->mode == MODE_DAILY) {
+        if (daily_finish(a->profile, a->day, &a->result, &a->new_achievements)) {
+            if (profile_save(a->profile)) { checkpoint_clear(a->profile, PLAY_DAILY); }
+            replay_capture(&saved, &a->game, &a->result, a->profile->name, PLAY_DAILY, a->day);
+            if (a->profile->slot) { replay_store(&saved, 1); }
+        } else { a->new_record = 0; }
+        go_to(a, V_ROUND, A_MENU);
+        sound_play(a->result.won ? FX_WIN : FX_LOSE);
+        return;
+    }
+    if (a->mode == MODE_SPRINT) {
+        int bonus = sprint_round(&a->sprint, &a->result);
+        replay_capture(&saved, &a->game, &a->result, a->profile->name, PLAY_SPRINT, a->sprint.rounds);
+        apply_round_to_profile(a->profile, &a->result, 0);
+        if (a->profile->slot) {
+            profile_save(a->profile);
+            replay_store(&saved, 1);
+        }
+        begin_round(a);
+        if (saved.result.won) {
+            snprintf(a->signal, sizeof(a->signal), "破译 +%d  连胜 +%d  继续！", saved.result.score, bonus);
+            a->signal_color = TC_MINT;
+        } else {
+            snprintf(a->signal, sizeof(a->signal), "上题 %s · 连胜中断，再试一题", saved.game.secret);
+            a->signal_color = TC_DANGER;
+        }
+        sound_play(saved.result.won ? FX_MATCH : FX_MISS);
+        return;
+    }
     replay_capture(&saved, &a->game, &a->result, a->profile->name,
-                   a->mode == MODE_ROUTE ? PLAY_ROUTE : PLAY_SOLO, a->mode == MODE_ROUTE ? a->level : 1);
-    replay_store(&saved, 1);
+                   a->mode == MODE_ROUTE ? PLAY_ROUTE : PLAY_SOLO, a->mode == MODE_ROUTE ? a->route.level : 1);
+    if (a->profile->slot) { replay_store(&saved, 1); }
     a->new_achievements = apply_round_to_profile(a->profile, &a->result, 0);
     if (a->mode == MODE_SOLO) {
-        a->board_saved = leaderboard_add_round(a->profile->name, &a->result, difficulty_name(a->difficulty));
+        a->board_saved = a->profile->slot && leaderboard_add_round(a->profile->name, &a->result, difficulty_name(a->difficulty));
     } else {
-        a->total_attempts += a->result.attempts_used;
-        a->total_hints += a->result.hints_used;
-        a->total_duplicates += a->result.duplicates;
-        a->total_seconds += a->result.seconds;
-        a->total_score += a->result.score;
-        if (a->level == 3 && a->result.won) { route_finish(a); }
+        route_add(&a->route, &a->result);
+        if (a->route.level == 3 && a->result.won) { route_finish(a); }
     }
     profile_save(a->profile);
     a->impact_at = a->now;
-    go_to(a, V_ROUND, a->mode == MODE_SOLO ? A_REPLAY : a->result.won ? A_ADVANCE : a->revives ? A_REVIVE : A_MENU);
+    go_to(a, V_ROUND, a->mode == MODE_SOLO ? A_REPLAY : a->result.won ? A_ADVANCE : a->route.revives ? A_REVIVE : A_MENU);
     sound_play(a->result.won ? FX_WIN : FX_LOSE);
 }
 
@@ -376,7 +593,7 @@ static void mark_finished(TuiApp *a, int won)
     a->round_won = won;
     a->finish_at = a->now + (a->reduced ? 0 : END_BEAT);
     /* Clear the first player's screen immediately, even with animations on. */
-    if (a->reduced || (a->mode == MODE_DUEL && a->duel_turn == duel_first(&a->match))) {
+    if (a->reduced || a->mode == MODE_SPRINT || (a->mode == MODE_DUEL && a->duel_turn == duel_first(&a->match))) {
         update_round_result(a);
     }
 }
@@ -393,6 +610,10 @@ static void give_hint(TuiApp *a)
     char shown, message[128];
     int position;
     if (a->reached_end) { return; }
+    if (a->mode == MODE_LESSON && !lesson_accepts(a->game.attempts_used, "HINT")) {
+        notify(a, "请先按教学提示输入示例。", 1);
+        return;
+    }
     if (reveal_next_hint(&a->game, &position, &shown)) {
         a->hint_position = position;
         a->feedback_on = 0;
@@ -400,6 +621,7 @@ static void give_hint(TuiApp *a)
         mark_signal(a, message, TC_LILAC);
         sound_play(FX_HINT);
         if (a->game.attempts_used >= a->game.max_attempts) { mark_finished(a, 0); }
+        else { daily_checkpoint(a); }
     } else {
         mark_signal(a, a->game.max_hints ? "提示已用完 · 机会不变" : "困难模式不提供提示 · 机会不变", TC_DANGER);
         sound_play(FX_ERROR);
@@ -410,6 +632,13 @@ static void submit_expert(TuiApp *a)
 {
     char message[128];
     if (a->reached_end) { update_round_result(a); return; }
+    if (a->mode == MODE_LESSON && !lesson_accepts(a->game.attempts_used, a->input)) {
+        notify(a, "按示例再试一次，不消耗机会。", 1);
+        a->input_length = 0;
+        a->input[0] = 0;
+        sound_play(FX_ERROR);
+        return;
+    }
     a->hint_position = -1;
     a->feedback = game_submit_guess(&a->game, a->input);
     if (a->feedback.validation != VALID_OK) {
@@ -433,6 +662,7 @@ static void submit_expert(TuiApp *a)
     a->cue_at = a->now + 125;
     a->next_cue = a->feedback.duplicate ? FX_ERROR : (a->feedback.exact || a->feedback.partial) ? FX_MATCH : FX_MISS;
     if (a->feedback.won || a->game.attempts_used >= a->game.max_attempts) { mark_finished(a, a->feedback.won); }
+    else { daily_checkpoint(a); }
 }
 
 static void enter_digit(TuiApp *a, int digit)
@@ -460,6 +690,8 @@ static void confirm_screen(TuiApp *a, ConfirmType reason)
 
 static void abandon(TuiApp *a)
 {
+    if (a->mode == MODE_SPRINT) { finish_sprint(a); return; }
+    daily_checkpoint(a);
     if (tui_base_view(a) == V_CLASSIC) { a->classic.cancelled = 1; }
     if (a->mode == MODE_DUEL) {
         memset(&a->match, 0, sizeof(a->match));
@@ -564,6 +796,42 @@ static void choose_menu(TuiApp *a, int choice)
     }
 }
 
+static void open_daily(TuiApp *a)
+{
+    a->mode = MODE_DAILY;
+    a->day = daily_today();
+    read_players(a);
+    a->save_state[0] = checkpoint_load(a->profile, PLAY_DAILY, &a->saves[0]);
+    go_to(a, V_DAILY, A_START);
+}
+
+static void save_round(TuiApp *a, int allow_replace)
+{
+    PlayKind kind = a->mode == MODE_ROUTE ? PLAY_ROUTE : PLAY_SOLO;
+    Checkpoint old;
+    if (!tui_can_save(a) || a->reached_end) {
+        notify(a, "仅本地玩家的单局和三关支持存档。", 1);
+        return;
+    }
+    if (!allow_replace && checkpoint_load(a->profile, kind, &old)) {
+        if (a->view == V_CONFIRM) { pop_view(a); }
+        confirm_screen(a, CONFIRM_SAVE);
+        return;
+    }
+    if (!checkpoint_store(a->profile, kind, 0, &a->route, &a->game, a->input)) { return; }
+    go_home(a);
+    notify(a, "进度已保存 · 按 C 续玩", 0);
+    sound_play(FX_SELECT);
+}
+
+static void restart_round(TuiApp *a, int ask)
+{
+    if (a->mode == MODE_DAILY || a->mode == MODE_SPRINT) {
+        notify(a, "挑战中不能重开，机会不变。", 1);
+    } else if (ask) { confirm_screen(a, CONFIRM_RESTART); }
+    else { begin_round(a); sound_play(FX_SELECT); }
+}
+
 static void run_action(TuiApp *a, int action);
 
 static void submit_command(TuiApp *a)
@@ -574,7 +842,9 @@ static void submit_command(TuiApp *a)
     else if (strcmp(a->command, "HELP") == 0) { run_action(a, A_HELP); }
     else if (strcmp(a->command, "TABLE") == 0) { run_action(a, A_TABLE); }
     else if (strcmp(a->command, "STATUS") == 0) { run_action(a, A_STATUS); }
-    else if (strcmp(a->command, "RESTART") == 0) { begin_round(a); sound_play(FX_SELECT); }
+    else if (strcmp(a->command, "RESTART") == 0) { restart_round(a, 0); }
+    else if (strcmp(a->command, "SAVE") == 0) { save_round(a, 0); }
+    else if (a->mode == MODE_SPRINT && !strcmp(a->command, "END")) { finish_sprint(a); }
     else if (strcmp(a->command, "MENU") == 0) { abandon(a); }
     else if (a->command_length) { mark_signal(a, "指令无效，F1 查看说明。", TC_DANGER); sound_play(FX_ERROR); }
 }
@@ -586,8 +856,8 @@ static void primary_action(TuiApp *a)
         case V_ROUTE: route_continue(a); break;
         case V_ROUND:
             if (a->mode == MODE_ROUTE && a->result.won) {
-                if (a->level == 3) { go_to(a, V_ROUTE, A_ADVANCE); break; }
-                a->level++;
+                if (a->route.level == 3) { go_to(a, V_ROUTE, A_ADVANCE); break; }
+                a->route.level++;
                 begin_round(a);
             } else { go_home(a); }
             break;
@@ -631,7 +901,29 @@ static void run_action(TuiApp *a, int action)
         sound_play(FX_SELECT);
         return;
     }
+    if (a->view == V_PLAYERS && action >= A_SLOT && action <= A_SLOT + PLAYER_SLOTS) {
+        select_slot(a, action - A_SLOT);
+        return;
+    }
     switch (action) {
+        case A_PLAYERS:
+            read_players(a);
+            go_to(a, V_PLAYERS, A_SLOT + a->profile->slot);
+            break;
+        case A_RESUME: open_saves(a); break;
+        case A_LOAD_SOLO: case A_LOAD_ROUTE:
+            if (a->view == V_RESUME) { resume_saved(a, action == A_LOAD_ROUTE); }
+            break;
+        case A_DAILY: open_daily(a); break;
+        case A_SPRINT: a->mode = MODE_SPRINT; go_to(a, V_SPRINT, A_START); break;
+        case A_START: set_difficulty(a, DIFFICULTY_EASY); break;
+        case A_LESSON:
+            a->mode = MODE_LESSON;
+            a->difficulty = DIFFICULTY_EASY;
+            begin_round(a);
+            break;
+        case A_SAVE: save_round(a, 0); break;
+        case A_FINISH: confirm_screen(a, CONFIRM_ABANDON); break;
         case A_SINGLE: case A_SERIES:
             duel_begin(&a->match, action == A_SERIES);
             a->duel_turn = duel_first(&a->match);
@@ -678,7 +970,7 @@ static void run_action(TuiApp *a, int action)
             } else { go_home(a); }
             break;
         case A_QUIT: confirm_screen(a, CONFIRM_EXIT); break;
-        case A_RESTART: confirm_screen(a, CONFIRM_RESTART); break;
+        case A_RESTART: restart_round(a, 1); break;
         case A_REPLAY:
             if (a->view == V_CLASSIC_END) { begin_classic(a, a->mode); }
             else if (a->view == V_DUEL_END) { go_to(a, V_DUEL_INTRO, a->match.target == 2 ? A_SERIES : A_SINGLE); }
@@ -686,8 +978,8 @@ static void run_action(TuiApp *a, int action)
             sound_play(FX_SELECT);
             break;
         case A_REVIVE:
-            if (a->view == V_ROUND && a->revives > 0) {
-                a->revives--;
+            if (a->view == V_ROUND && a->route.revives > 0) {
+                a->route.revives--;
                 begin_round(a);
                 notify(a, "复活币已使用 · 重试当前关", 0);
                 sound_play(FX_REVIVE);
@@ -703,12 +995,13 @@ static void run_action(TuiApp *a, int action)
             if (tui_base_view(a) == V_ARENA) { overlay(a, V_STATUS, A_BACK); sound_play(FX_SELECT); }
             break;
         case A_SETTINGS: overlay(a, V_SETTINGS, A_MUSIC); sound_play(FX_SELECT); break;
-        case A_MUSIC: case A_EFFECTS: case A_MOTION: case A_VOL_DOWN: case A_VOL_UP:
+        case A_MUSIC: case A_EFFECTS: case A_MOTION: case A_VOL_DOWN: case A_VOL_UP: case A_THEME: case A_FLASH:
             change_settings(a, action);
             break;
         case A_CONFIRM:
             if (a->confirm == CONFIRM_EXIT) { quit(a); }
-            else if (a->confirm == CONFIRM_RESTART) { begin_round(a); sound_play(FX_SELECT); }
+            else if (a->confirm == CONFIRM_RESTART) { restart_round(a, 0); }
+            else if (a->confirm == CONFIRM_SAVE) { save_round(a, 1); }
             else { abandon(a); }
             break;
         case A_GREET: a->greet_at = a->now; notify(a, "今天也一起破译吧！", 0); sound_play(FX_HINT); break;
@@ -759,7 +1052,7 @@ static void keyboard(TuiApp *a, TcEvent event)
     unsigned key = event.key;
     unsigned ch = event.character;
     int focus;
-    if (a->view == V_INTRO) { go_home(a); return; }
+    if (a->view == V_INTRO) { startup(a); return; }
     if (a->view == V_EXIT) { a->quitting = 1; return; }
     switch (key) {
         case VK_F1: run_action(a, A_HELP); return;
@@ -767,6 +1060,7 @@ static void keyboard(TuiApp *a, TcEvent event)
         case VK_F3: run_action(a, A_STATUS); return;
         case VK_F4: if (a->view == V_ARENA) { run_action(a, A_HINT); } return;
         case VK_F5: if (a->view == V_ARENA && !a->reached_end) { run_action(a, A_RESTART); } return;
+        case VK_F6: if (a->view == V_ARENA && !a->reached_end) { run_action(a, A_SAVE); } return;
         case VK_F7: run_action(a, A_MOTION); return;
         case VK_F8: run_action(a, A_MUSIC); return;
         case VK_F9: run_action(a, A_EFFECTS); return;
@@ -790,8 +1084,29 @@ static void keyboard(TuiApp *a, TcEvent event)
         if (ch >= 32 && !(event.control && !event.alt)) { edit_name(a, ch); return; }
     }
 
+    if (a->view == V_HOME || a->view == V_PROFILE) {
+        if (ch == 'p' || ch == 'P') { run_action(a, A_PLAYERS); return; }
+        if (a->view == V_HOME) {
+            if (ch == 'd' || ch == 'D') { run_action(a, A_DAILY); return; }
+            if (ch == 't' || ch == 'T') { run_action(a, A_SPRINT); return; }
+            if (ch == 'l' || ch == 'L') { run_action(a, A_LESSON); return; }
+            if (ch == 'c' || ch == 'C') { run_action(a, A_RESUME); return; }
+        }
+    }
+    if (a->view == V_PLAYERS) {
+        if (ch >= '1' && ch <= '0' + PLAYER_SLOTS) { select_slot(a, (int)ch - '0'); return; }
+        if (ch == 'g' || ch == 'G') { select_slot(a, 0); return; }
+    }
+    if (a->view == V_RESUME && (ch == '2' || ch == '3')) {
+        resume_saved(a, ch == '3');
+        return;
+    }
+    if (a->view == V_SETTINGS) {
+        if (ch == 't' || ch == 'T') { run_action(a, A_THEME); return; }
+        if (ch == 'f' || ch == 'F') { run_action(a, A_FLASH); return; }
+    }
     if (a->view == V_HOME && ch >= '0' && ch <= '9') { choose_menu(a, (int)(ch - '0')); return; }
-    if ((a->view == V_HOME || a->view == V_LEADERS || a->view == V_ROUND || a->view == V_DUEL_END) &&
+    if ((a->view == V_HOME || a->view == V_LEADERS || a->view == V_ROUND || a->view == V_DUEL_END || a->view == V_SPRINT_END) &&
         (ch == 'R' || ch == 'r')) { run_action(a, A_ARCHIVE); return; }
     if (a->view == V_DUEL_INTRO && (ch == '1' || ch == '2')) {
         run_action(a, ch == '1' ? A_SINGLE : A_SERIES);
@@ -875,7 +1190,10 @@ static void update_time(TuiApp *a)
 {
     View base;
     SoundScene scene;
-    if (a->view == V_INTRO && a->now - a->opened_at >= INTRO_MS) { go_home(a); }
+    if (a->mode == MODE_SPRINT && tui_base_view(a) == V_ARENA && a->now >= a->sprint.deadline) {
+        finish_sprint(a);
+    }
+    if (a->view == V_INTRO && a->now - a->opened_at >= INTRO_MS) { startup(a); }
     if (a->view == V_EXIT && a->now - a->opened_at >= EXIT_MS) { a->quitting = 1; }
     if (a->cue_at && a->now >= a->cue_at) {
         a->cue_at = 0;
@@ -892,7 +1210,7 @@ static void update_time(TuiApp *a)
             scene = a->game.max_attempts - a->game.attempts_used <= 2 ? SOUND_ALERT : SOUND_ARENA;
             break;
         case V_CLASSIC: scene = a->classic.used >= 5 ? SOUND_ALERT : SOUND_ARENA; break;
-        case V_ROUND: case V_DUEL_END: case V_CLASSIC_END: case V_EXIT: scene = SOUND_RESULT; break;
+        case V_ROUND: case V_DUEL_END: case V_CLASSIC_END: case V_SPRINT_END: case V_EXIT: scene = SOUND_RESULT; break;
         case V_HANDOFF: scene = SOUND_HANDOFF; break;
         default: scene = SOUND_HALL; break;
     }
@@ -917,14 +1235,22 @@ static void app_step(TuiApp *a)
     }
     a->now = tc_now();
     delay = a->now < a->repaint_at ? a->repaint_at - a->now : 0;
+    if (a->mode == MODE_SPRINT && tui_base_view(a) == V_ARENA) {
+        uint64_t remaining = a->now < a->sprint.deadline ? a->sprint.deadline - a->now : 0;
+        if (remaining < delay) { delay = remaining; }
+    }
     if (a->reached_end && a->finish_at > a->now && a->finish_at - a->now < delay) { delay = a->finish_at - a->now; }
     event = tc_wait((unsigned)delay);
     a->now = tc_now();
+    if (a->mode == MODE_SPRINT && tui_base_view(a) == V_ARENA && a->now >= a->sprint.deadline) {
+        finish_sprint(a);
+        return;
+    }
     if (event.kind != TC_IDLE) { a->dirty = 1; }
     if (event.kind == TC_STOP) { a->quitting = 1; }
     else if (event.kind == TC_KEY) { keyboard(a, event); }
     else if (event.kind == TC_CLICK) {
-        if (a->view == V_INTRO) { go_home(a); return; }
+        if (a->view == V_INTRO) { startup(a); return; }
         if (a->view == V_EXIT) { a->quitting = 1; return; }
         if (a->reached_end && (event.target == A_SUBMIT || event.target == A_ADVANCE)) { update_round_result(a); return; }
         if (a->reached_end) { return; }
@@ -1007,17 +1333,15 @@ int tui_run(Profile *profile, int *profile_loaded, unsigned options)
     a.profile = profile;
     a.profile_loaded = profile_loaded;
     a.now = tc_now();
-    a.settings = load_settings();
-    a.music_on = a.settings.music && !(options & TUI_MUTE);
-    a.effects_on = a.settings.effects && !(options & TUI_MUTE);
-    a.reduced = !a.settings.motion || (options & TUI_REDUCE_MOTION);
+    a.options = options;
+    apply_preferences(&a);
     report_app = &a;
     game_set_reporter(report_io);
     sound_open(a.settings.volume, a.music_on, a.effects_on);
     if (!sound_available()) { a.music_on = a.effects_on = 0; }
     sound_play(FX_BOOT);
     a.now = tc_now();
-    if (a.reduced || (options & TUI_NO_INTRO)) { go_home(&a); }
+    if (a.reduced || (options & TUI_NO_INTRO)) { startup(&a); }
     else { go_to(&a, V_INTRO, A_ADVANCE); }
 
     while (!a.quitting) {

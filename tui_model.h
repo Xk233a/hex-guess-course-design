@@ -9,13 +9,16 @@
 typedef enum {
     V_INTRO, V_HOME, V_DIFFICULTY, V_NAME, V_ROUTE, V_DUEL_INTRO,
     V_ARENA, V_ROUND, V_HANDOFF, V_DUEL_END, V_CLASSIC, V_CLASSIC_END,
-    V_LEADERS, V_ARCHIVE, V_PLAYBACK, V_PROFILE, V_HELP, V_TABLE, V_STATUS, V_SETTINGS, V_CONFIRM, V_EXIT
+    V_LEADERS, V_ARCHIVE, V_PLAYBACK, V_PROFILE, V_HELP, V_TABLE, V_STATUS, V_SETTINGS, V_CONFIRM, V_EXIT,
+    V_PLAYERS, V_RESUME, V_DAILY, V_SPRINT, V_SPRINT_END
 } View;
 
-typedef enum { MODE_SOLO, MODE_ROUTE, MODE_DUEL, MODE_DECIMAL, MODE_CLASSIC_HEX } Mode;
+typedef enum {
+    MODE_SOLO, MODE_ROUTE, MODE_DUEL, MODE_DECIMAL, MODE_CLASSIC_HEX, MODE_DAILY, MODE_SPRINT, MODE_LESSON
+} Mode;
 typedef enum { ROUTE_READY, ROUTE_CLEARED, ROUTE_FAILED } RouteStage;
-typedef enum { NAME_PROFILE, NAME_PLAYER1, NAME_PLAYER2 } NameStage;
-typedef enum { CONFIRM_EXIT, CONFIRM_ABANDON, CONFIRM_RESTART, CONFIRM_HANDOFF } ConfirmType;
+typedef enum { NAME_PROFILE, NAME_PLAYER1, NAME_PLAYER2, NAME_SLOT } NameStage;
+typedef enum { CONFIRM_EXIT, CONFIRM_ABANDON, CONFIRM_RESTART, CONFIRM_HANDOFF, CONFIRM_SAVE } ConfirmType;
 
 enum Action {
     A_NONE, A_BACK, A_ADVANCE, A_CANCEL, A_QUIT, A_MENU, A_RESTART, A_REPLAY,
@@ -24,10 +27,13 @@ enum Action {
     A_SUBMIT, A_ERASE, A_CLEAR, A_HINT, A_COMMANDS, A_SCROLL_UP, A_SCROLL_DOWN, A_TABLE_INSERT,
     A_SINGLE, A_SERIES, A_NEXT_PAIR, A_PREV_BOARD, A_NEXT_BOARD, A_ARCHIVE,
     A_PREV_STEP, A_NEXT_STEP, A_AUTOPLAY,
+    A_DAILY, A_SPRINT, A_LESSON, A_PLAYERS, A_RESUME, A_SAVE, A_THEME, A_FLASH,
+    A_LOAD_SOLO, A_LOAD_ROUTE, A_FINISH, A_START,
+    A_SLOT = 80,
     A_DIGIT = 100, A_MENU_NUM = 200, A_TAB = 300, A_TABLE_DIGIT = 400, A_RECORD = 500
 };
 
-typedef struct { int music, effects, motion, volume; } TuiSettings;
+typedef struct { int music, effects, motion, volume, theme, flash; } TuiSettings;
 
 typedef struct {
     View view;
@@ -55,6 +61,7 @@ typedef struct {
     SoundScene scene;
     SoundCue next_cue;
     TuiSettings settings;
+    unsigned options;
     int music_on, effects_on, reduced;
     char notice[192];
     int notice_warning;
@@ -66,10 +73,15 @@ typedef struct {
     char input[4], command[20], signal[128];
     int signal_color;
     RoundResult result;
-    int new_achievements, board_saved;
+    int new_achievements, board_saved, new_record;
 
-    int level, revives, total_score, total_attempts, total_hints, total_duplicates, total_seconds;
+    Route route;
     RouteStage route_stage;
+    Sprint sprint;
+    int day, practice, slot_choice, players_loaded[PLAYER_SLOTS];
+    Profile players[PLAYER_SLOTS];
+    Checkpoint saves[2];
+    int save_state[2];
     DuelMatch match;
     int duel_turn;
     char duel_name[2][NAME_LEN];
@@ -92,5 +104,6 @@ const char *tui_mode_name(Mode mode);
 const char *tui_player(const TuiApp *app);
 const char *tui_name_default(const TuiApp *app);
 View tui_base_view(const TuiApp *app);
+int tui_can_save(const TuiApp *app);
 
 #endif

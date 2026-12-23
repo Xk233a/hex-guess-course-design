@@ -2,6 +2,7 @@
 #define HEXGUESS_GAME_H
 
 #include <stddef.h>
+#include <stdint.h>
 #include <time.h>
 
 #define MAX_ATTEMPTS 8
@@ -14,6 +15,8 @@
 #define MODE_LEN 24
 #define LINE_LEN 256
 #define ACH_COUNT 6
+#define PLAYER_SLOTS 4
+#define SPRINT_SECONDS 60
 
 extern const char HEX_POOL[];
 
@@ -67,6 +70,9 @@ enum AchievementBits {
 typedef struct {
     char name[NAME_LEN];
     int games, wins, total_score, best_score, achievements;
+    int slot; /* 1 keeps the original files. 0 is an in-memory guest. */
+    int daily_date, daily_score, daily_won, daily_streak;
+    int sprint_best, best_chain;
 } Profile;
 
 typedef struct {
@@ -77,7 +83,7 @@ typedef struct {
 
 typedef enum {
     SOLO_EASY, SOLO_HARD, ROUTE_EASY, ROUTE_HARD, DUEL_EASY, DUEL_HARD,
-    BOARD_LEGACY, BOARD_COUNT
+    BOARD_SPRINT, BOARD_LEGACY, BOARD_COUNT
 } BoardId;
 
 typedef struct {
@@ -89,7 +95,7 @@ typedef struct {
     ScoreBoard groups[BOARD_COUNT];
 } Leaderboard;
 
-typedef enum { PLAY_SOLO, PLAY_ROUTE, PLAY_DUEL, PLAY_SERIES } PlayKind;
+typedef enum { PLAY_SOLO, PLAY_ROUTE, PLAY_DUEL, PLAY_SERIES, PLAY_DAILY, PLAY_SPRINT } PlayKind;
 
 typedef struct {
     char name[NAME_LEN], stamp[17]; /* YYYY-MM-DD HH:MM */
@@ -98,6 +104,22 @@ typedef struct {
     GameState game;
     RoundResult result;
 } Replay;
+
+typedef struct {
+    int level, revives, score, attempts, hints, duplicates, seconds;
+} Route;
+
+typedef struct {
+    Replay round;
+    Route route;
+    char input[4];
+} Checkpoint;
+
+typedef struct {
+    uint64_t deadline;
+    int rounds, wins, chain, longest, bonus, score;
+    int attempts, hints, duplicates;
+} Sprint;
 
 typedef struct {
     int target, completed, wins[2], last_winner, champion;
@@ -124,6 +146,8 @@ GuessFeedback game_submit_guess(GameState *state, const char *raw);
 int reveal_next_hint(GameState *state, int *position, char *character);
 RoundResult calculate_round_result(const GameState *state, int won, int abandoned, int seconds);
 const char *rank_for_score(int score);
+int profile_read(Profile *profile, int slot);
+int profile_name_available(int slot, const char *name);
 int profile_save(const Profile *profile);
 int grant_achievement(Profile *profile, int bit);
 int apply_round_to_profile(Profile *profile, const RoundResult *result, int duel_win);
@@ -141,6 +165,24 @@ void replay_step_text(const Replay *replay, int index, char *text, size_t size);
 /* Newest first. -1 means an I/O error, 0 means no valid records. */
 int replay_load(Replay out[REPLAY_LIMIT]);
 int replay_store(const Replay *records, int count);
+int checkpoint_load(const Profile *profile, PlayKind kind, Checkpoint *save);
+int checkpoint_store(const Profile *profile, PlayKind kind, int day, const Route *route,
+                     const GameState *game, const char *input);
+int checkpoint_clear(const Profile *profile, PlayKind kind);
+int daily_today(void);
+int daily_valid(int day);
+void daily_secret(int day, char secret[4]);
+int daily_streak(const Profile *profile, int day);
+int daily_finish(Profile *profile, int day, const RoundResult *result, int *achievements);
+int sprint_remaining(const Sprint *sprint, uint64_t now);
+uint64_t sprint_clock(void);
+void plain_prepare_input(void);
+int sprint_input(const Sprint *sprint, char out[LINE_LEN]);
+int sprint_round(Sprint *sprint, const RoundResult *result);
+int sprint_finish(Profile *profile, const Sprint *sprint);
+const char *lesson_instruction(int step);
+int lesson_accepts(int step, const char *input);
+void route_add(Route *route, const RoundResult *result);
 int duel_winner(const RoundResult *result1, const RoundResult *result2);
 const char *duel_guest_name(const char *first_player);
 void duel_begin(DuelMatch *match, int best_of_three);

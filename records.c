@@ -6,13 +6,14 @@
 #include "storage.h"
 
 /* Discard a whole malformed line, including the tail of overlong records. */
-static int read_record(FILE *file, char line[LINE_LEN])
+static int read_record(FILE *file, char line[LINE_LEN], int strict)
 {
     int ch, n = 0, invalid = 0;
     while ((ch = fgetc(file)) != EOF) {
         if (ch == '\n') {
             if (n && line[n - 1] == '\r') { n--; }
             if (!invalid && n) { line[n] = 0; return 1; }
+            if (strict) { return 0; }
             n = invalid = 0;
         } else if (ch == 0 || n >= LINE_LEN - 1) { invalid = 1; }
         else { line[n++] = (char)ch; }
@@ -25,7 +26,7 @@ const char *board_title(int group)
 {
     static const char *const titles[BOARD_COUNT] = {
         "单局 · 简单", "单局 · 困难", "三关 · 简单", "三关 · 困难",
-        "对战 · 简单", "对战 · 困难", "历史成绩"
+        "对战 · 简单", "对战 · 困难", "限时 · 60 秒", "历史成绩"
     };
     return titles[group];
 }
@@ -37,7 +38,7 @@ int board_for_mode(const char *mode)
        a separate group so they never push a known difficulty off its board. */
     static const char *const modes[BOARD_LEGACY] = {
         "简单模式", "困难模式", "闯关三关·简单", "闯关三关·困难",
-        "双人对战·简单", "双人对战·困难"
+        "双人对战·简单", "双人对战·困难", "限时60秒"
     };
     for (i = 0; i < BOARD_LEGACY; i++) {
         if (strcmp(mode, modes[i]) == 0) { return i; }
@@ -137,7 +138,7 @@ int leaderboard_load(Leaderboard *board)
     if (!file) {
         if (errno == ENOENT) { return 1; }
     } else {
-        while (read_record(file, line)) {
+        while (read_record(file, line, 0)) {
             if (parse_leaderboard_line(line, &entry)) { leaderboard_insert(board, &entry); }
         }
         ok = !ferror(file);
@@ -226,7 +227,9 @@ void replay_capture(Replay *out, const GameState *game, const RoundResult *resul
 void replay_label(const Replay *r, char *label, size_t size)
 {
     const char *level = difficulty_short_name(r->game.difficulty);
-    if (r->kind == PLAY_ROUTE) { snprintf(label, size, "第%d关 · %s", r->number, level); }
+    if (r->kind == PLAY_DAILY) { snprintf(label, size, "每日 %02d/%02d", r->number / 100 % 100, r->number % 100); }
+    else if (r->kind == PLAY_SPRINT) { snprintf(label, size, "限时 · 第%d局", r->number); }
+    else if (r->kind == PLAY_ROUTE) { snprintf(label, size, "第%d关 · %s", r->number, level); }
     else if (r->kind == PLAY_SERIES) { snprintf(label, size, "系列赛%d · %s", r->number, level); }
     else { snprintf(label, size, "%s · %s", r->kind == PLAY_DUEL ? "单场" : "单局", level); }
 }
@@ -277,7 +280,7 @@ static int read_number(const char *text, int *value)
     return *text && text[strspn(text, "0123456789")] == '\0' && parse_nonnegative_int(text, value);
 }
 
-static int parse_replay(char *line, Replay *r)
+static int parse_round(char *line, Replay *r, int unfinished)
 {
     char *field[9 + MAX_ATTEMPTS], *next;
     int i, n = 0, kind, difficulty, seconds, count, previous = 0, won = 0;
@@ -288,12 +291,14 @@ static int parse_replay(char *line, Replay *r)
         next = strchr(line, '|');
         if (next) { *next = '\0'; line = next + 1; }
     } while (next);
-    if (n < 10 || strcmp(field[0], "R1") || !valid_stamp(field[1]) ||
-        !read_number(field[2], &kind) || kind > PLAY_SERIES ||
+    if (n < 9 || strcmp(field[0], "R1") || !valid_stamp(field[1]) ||
+        !read_number(field[2], &kind) || kind > PLAY_SPRINT ||
         !read_number(field[3], &r->number) || r->number < 1 ||
         (kind == PLAY_ROUTE && r->number > 3) ||
         ((kind == PLAY_SOLO || kind == PLAY_DUEL) && r->number != 1) ||
         !read_number(field[4], &difficulty) || difficulty > DIFFICULTY_HARD ||
+        (kind == PLAY_DAILY && !daily_valid(r->number)) ||
+        ((kind == PLAY_DAILY || kind == PLAY_SPRINT) && difficulty != DIFFICULTY_EASY) ||
         !read_number(field[7], &seconds) || !read_number(field[8], &count) || n != 9 + count) {
         return 0;
     }
@@ -319,7 +324,12 @@ static int parse_replay(char *line, Replay *r)
         g->steps[i].seconds = elapsed;
         previous = elapsed;
     }
-    if (!won && count != g->max_attempts) { return 0; }
+    if (unfinished ? (won || count >= g->max_attempts) : (!won && count != g->max_attempts)) { return 0; }
+    if (kind == PLAY_DAILY) {
+        char expected[4];
+        daily_secret(r->number, expected);
+        if (strcmp(expected, g->secret)) { return 0; }
+    }
     r->result = calculate_round_result(g, won, 0, seconds);
     return 1;
 }
@@ -334,8 +344,8 @@ int replay_load(Replay out[REPLAY_LIMIT])
         if (errno == ENOENT) { return 0; }
     } else {
         int ok;
-        while (count < REPLAY_LIMIT && read_record(file, line)) {
-            if (parse_replay(line, &out[count])) { count++; }
+        while (count < REPLAY_LIMIT && read_record(file, line, 0)) {
+            if (parse_round(line, &out[count], 0)) { count++; }
         }
         ok = !ferror(file);
         if (fclose(file) == 0 && ok) { return count; }
@@ -367,6 +377,103 @@ int replay_store(const Replay *records, int count)
     }
     report_data_error("无法写入回放文件 %s，本次回放未保存。", REPLAY_FILE);
     return 0;
+}
+
+/* Save only the unfinished round and totals from earlier route rounds.
+   The same parser replays guesses to reconstruct hints, history and exclusions.
+   Separate files allow a solo round, a route and today's puzzle to coexist. */
+static int checkpoint_name(char path[STORAGE_NAME], const Profile *p, PlayKind kind)
+{
+    if (!p->slot || (kind != PLAY_SOLO && kind != PLAY_ROUTE && kind != PLAY_DAILY)) { return 0; }
+    storage_name(path, p->slot, kind == PLAY_SOLO ? "save-solo.txt" :
+                 kind == PLAY_ROUTE ? "save-route.txt" : "save-daily.txt");
+    return 1;
+}
+
+int checkpoint_clear(const Profile *p, PlayKind kind)
+{
+    char path[STORAGE_NAME];
+    if (!checkpoint_name(path, p, kind) || storage_remove(path)) { return 1; }
+    report_data_error("无法移除存档 %s，请检查文件权限。", path);
+    return 0;
+}
+
+int checkpoint_store(const Profile *p, PlayKind kind, int day, const Route *route,
+                     const GameState *game, const char *input)
+{
+    char path[STORAGE_NAME];
+    int seconds = (int)difftime(time(NULL), game->start_time);
+    RoundResult partial = calculate_round_result(game, 0, 0, seconds);
+    Route meta = { 0 };
+    Replay record;
+    FILE *file;
+    if (!checkpoint_name(path, p, kind)) { return 0; }
+    if (kind == PLAY_ROUTE) { meta = *route; }
+    replay_capture(&record, game, &partial, p->name, kind,
+                   kind == PLAY_DAILY ? day : kind == PLAY_ROUTE ? route->level : 1);
+    file = storage_stage(path);
+    if (file) {
+        int ok = fprintf(file, "S1|%d|%d|%d|%d|%d|%d|%s\n", meta.revives, meta.score, meta.attempts,
+                         meta.hints, meta.duplicates, meta.seconds, input) >= 0 && write_replay(file, &record);
+        if (storage_commit(path, file, ok)) { return 1; }
+    }
+    report_data_error("无法写入存档 %s，已保留原进度。", path);
+    return 0;
+}
+
+static int parse_progress(char *line, Checkpoint *save)
+{
+    Route *r = &save->route;
+    int *values[] = { &r->revives, &r->score, &r->attempts, &r->hints, &r->duplicates, &r->seconds };
+    int i;
+    if (strncmp(line, "S1|", 3)) { return 0; }
+    line += 3;
+    for (i = 0; i < 6; i++) {
+        char *end = strchr(line, '|');
+        if (!end) { return 0; }
+        *end = 0;
+        if (!read_number(line, values[i])) { return 0; }
+        line = end + 1;
+    }
+    if (strlen(line) > 3 || line[strspn(line, HEX_POOL)]) { return 0; }
+    strcpy(save->input, line);
+    return 1;
+}
+
+static int valid_progress(Checkpoint *save, const Profile *p, PlayKind kind)
+{
+    const Replay *r = &save->round;
+    Route *route = &save->route;
+    int rounds;
+    if (r->kind != kind || strcmp(p->name, r->name)) { return 0; }
+    if (kind != PLAY_ROUTE) {
+        return !(route->revives || route->score || route->attempts || route->hints ||
+                 route->duplicates || route->seconds);
+    }
+    route->level = r->number;
+    rounds = route->level - route->revives;
+    return route->revives <= 1 && route->score <= (route->level - 1) * 155 &&
+           route->attempts >= (route->level - 1) + (1 - route->revives) * r->game.max_attempts &&
+           route->attempts <= rounds * r->game.max_attempts && route->hints <= rounds * r->game.max_hints &&
+           route->hints + route->duplicates <= route->attempts && (rounds || !route->seconds);
+}
+
+/* 1 valid, 0 absent, -1 unreadable or damaged. Never remove a damaged file. */
+int checkpoint_load(const Profile *p, PlayKind kind, Checkpoint *save)
+{
+    char path[STORAGE_NAME], line[LINE_LEN];
+    FILE *file;
+    int ok;
+    memset(save, 0, sizeof(*save));
+    if (!checkpoint_name(path, p, kind)) { return 0; }
+    file = storage_read(path);
+    if (!file) { return errno == ENOENT ? 0 : -1; }
+    ok = read_record(file, line, 1) && parse_progress(line, save) &&
+         read_record(file, line, 1) && parse_round(line, &save->round, 1) &&
+         valid_progress(save, p, kind) && fgetc(file) == EOF && !ferror(file);
+    if (fclose(file) || !ok) { return -1; }
+    save->round.game.start_time = time(NULL) - save->round.result.seconds;
+    return 1;
 }
 
 const char *duel_guest_name(const char *first_player)
@@ -406,9 +513,11 @@ int duel_finish_pair(DuelMatch *match, Profile *profile)
     if (match->last_winner && ++match->wins[match->last_winner - 1] == match->target) {
         match->champion = match->last_winner;
     }
-    leaderboard_add_pair(turns);
-    Replay ordered[] = { turns[first], turns[1 - first] };
-    replay_store(ordered, 2);
+    if (profile->slot) {
+        Replay ordered[] = { turns[first], turns[1 - first] };
+        leaderboard_add_pair(turns);
+        replay_store(ordered, 2);
+    }
     for (i = 0; i < 2; i++) {
         if (string_equal_ignore_case(profile->name, turns[i].name)) {
             newly = apply_round_to_profile(profile, &turns[i].result, match->champion == i + 1);

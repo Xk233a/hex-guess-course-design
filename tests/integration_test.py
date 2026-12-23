@@ -307,6 +307,72 @@ def test_series():
         assert_ok("局间主动结束不产生冠军，不影响旁观者的个人档案")
 
 
+def test_arcade():
+    with tempfile.TemporaryDirectory() as d:
+        out = run(29450, ["L", "123", "3bf", "hint", "a3f", "0"], d)
+        assert "不消耗机会" in out and "3BF  o-+" in out and "教学完成" in out
+        assert not list(pathlib.Path(d).iterdir())
+        assert_ok("教学错误重试、三种反馈和零写入")
+
+    with tempfile.TemporaryDirectory() as d:
+        run(29450, ["2", "1", "Ana", "125", "HINT", "125", "SAVE", "0"], d)
+        path = pathlib.Path(d, "save-solo.txt")
+        assert profile_fields(d)["games"] == "0"
+        original = path.read_bytes()
+        for bad in (original[:20], original.replace(b"|Ana|", b"|Bob|"), original + b"extra"):
+            path.write_bytes(bad)
+            assert "存档损坏" in run(0, ["C", "0"], d)
+            assert path.read_bytes() == bad
+        assert_ok("拒绝残缺、串档和多余内容，保留原文件")
+        path.write_bytes(original)
+        run(1, ["C", "2", "1F2", "0"], d)
+        assert not path.exists()
+        assert records(d, "leaderboard.txt")[0][:2] == ["102", "4"]
+        assert [x.split(":")[1] for x in records(d)[0][9:]] == ["125", "H", "125", "1F2"]
+        assert_ok("跨进程续玩还原重复猜测与提示扣分，只结算一次")
+
+    with tempfile.TemporaryDirectory() as d:
+        run(29450, ["3", "1", "Ana", "1F2", *wrong_guesses("F80"), "Y", "HINT", "SAVE", "0"], d)
+        out = run(77, ["C", "3", "10A", next(secrets_for(77)), "0"], d)
+        assert "第 2 关，累计 155 分，剩余复活币 0 枚" in out
+        row, = records(d, "leaderboard.txt")
+        assert row[:2] == ["445", "12"] and row[3:] == ["1", "0", "闯关三关·简单", "Ana"], row
+        assert profile_fields(d)["games"] == "4" and not pathlib.Path(d, "save-route.txt").exists()
+        assert_ok("三关读档保留已使用的复活币、关卡、累计分和机会")
+
+    with tempfile.TemporaryDirectory() as d:
+        run(9, ["D", "Ana", "HINT", "MENU", "0"], d)
+        state = records(d, "save-daily.txt")[1]
+        answer = state[6]
+        out = run(17, ["D", "RESTART", answer, "0"], d)
+        assert "不能重开" in out and not pathlib.Path(d, "save-daily.txt").exists()
+        fields = profile_fields(d)
+        assert fields["daily_date"] == state[3] and fields["daily_streak"] == "1"
+        assert fields["daily_score"] == "135" and records(d)[0][8] == "2"
+        before = {p: p.read_bytes() for p in pathlib.Path(d).iterdir()}
+        assert "练习局" in run(5, ["D", answer, "0"], d)
+        assert before == {p: p.read_bytes() for p in pathlib.Path(d).iterdir()}
+        assert_ok("每日题跨种子恢复、禁止重开、再练不改首分和回放")
+        out = run(18, ["P", "2", "ana", "P", "2", "Bee", "D", *wrong_guesses(answer), "0"], d)
+        assert "已有同名玩家" in out and profile_fields(d) == fields
+        second = pathlib.Path(d, "player2-profile.txt").read_text(encoding="utf-8")
+        assert "daily_won=0" in second and "daily_streak=1" in second
+        assert records(d)[0][5:7] == ["Bee", answer]
+        assert_ok("玩家独立、昵称去重、同日同题、失败计入连续天数")
+
+    with tempfile.TemporaryDirectory() as d:
+        out = run(29450, ["T", "Ana", "", "1F2", "F80", *wrong_guesses("10A"), "7F9", "END", "0"], d)
+        assert "破译 3/4 局  最长连胜 2 局  奖励 10 分  总分 475" in out
+        assert records(d, "leaderboard.txt") == [["475", "11", "60", "0", "0", "限时60秒", "Ana"]]
+        assert len(records(d)) == 4 and profile_fields(d)["sprint_best"] == "475"
+        assert profile_fields(d)["total_score"] == "465"
+        assert_ok("限时榜单独计奖励，连胜中断后从零开始")
+        before = {p: p.read_bytes() for p in pathlib.Path(d).iterdir()}
+        run(29450, ["P", "G", "2", "1", "1F2", "T", "", "F80", "END", "0"], d)
+        assert before == {p: p.read_bytes() for p in pathlib.Path(d).iterdir()}
+        assert_ok("访客单局和限时不写入任何文件")
+
+
 def main():
     assert EXE.is_file(), f"找不到可执行文件: {EXE}，请先运行 build.ps1"
 
@@ -545,6 +611,7 @@ def main():
     test_scoreboards()
     test_replays()
     test_series()
+    test_arcade()
     print("ALL INTEGRATION CHECKS PASSED")
 
 

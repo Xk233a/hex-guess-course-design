@@ -38,7 +38,7 @@ static void big_button(TcRect rect, int id, const char *title, const char *meta,
     if (state) {
         int width = ui_min(rect.w - 4, 18);
         tc_line(rect.x + (rect.w - width) / 2, rect.y + rect.h - 1, width,
-                0x2501, a->reduced ? TC_CYAN : art_pulse((int)((a->now / 105) % 9) + 4), bg);
+                0x2501, a->reduced || !a->settings.flash ? TC_CYAN : art_pulse((int)((a->now / 105) % 9) + 4), bg);
     }
 }
 
@@ -68,7 +68,7 @@ static void name_page(const TuiApp *a, Layout l)
     int y = b.y + (b.h >= 17 ? 5 : 2);
     int box_h = b.h >= 17 ? 8 : 6;
     int bg = TC_INDIGO;
-    const char *prompt = a->name_stage == NAME_PROFILE ? "创建玩家档案" :
+    const char *prompt = (a->name_stage == NAME_PROFILE || a->name_stage == NAME_SLOT) ? "创建玩家档案" :
                          a->name_stage == NAME_PLAYER1 ? "玩家 1 · 登记" : "玩家 2 · 登记";
     const int ids[] = { A_ADVANCE, A_BACK };
     const char *const labels[] = { "确认名称", "取消" };
@@ -78,7 +78,7 @@ static void name_page(const TuiApp *a, Layout l)
     tc_line(x + 2, y + 3, width - 4, ' ', bg, bg);
     tc_text(x + 3, y + 3, 2, TC_CYAN, bg, "›");
     int written = tc_text(x + 5, y + 3, width - 8, TC_WHITE, bg, a->name);
-    if (a->reduced || (a->now / 490) % 2 == 0) { tc_pixel(x + 5 + written, y + 3, 0x258f, TC_CYAN, bg); }
+    if (a->reduced || !a->settings.flash || (a->now / 490) % 2 == 0) { tc_pixel(x + 5 + written, y + 3, 0x258f, TC_CYAN, bg); }
     tc_text(x + 2, y + box_h - 2, width - 4, TC_MUTED, TC_PANEL,
             a->name_stage == NAME_PLAYER1 ? "与档案同名才累计个人成绩" :
             a->name_stage == NAME_PLAYER2 ? "两位玩家请使用不同的名字" : "支持中文 · 最多 31 字节");
@@ -91,8 +91,8 @@ static void route_nodes(const TuiApp *a, TcRect row)
     int width = (row.w - 2 * gap) / 3;
     int i;
     for (i = 0; i < 3; i++) {
-        int passed = i + 1 < a->level || a->route_stage == ROUTE_CLEARED;
-        int active = i + 1 == a->level && a->route_stage == ROUTE_READY;
+        int passed = i + 1 < a->route.level || a->route_stage == ROUTE_CLEARED;
+        int active = i + 1 == a->route.level && a->route_stage == ROUTE_READY;
         const char *label = passed ? "已通过" : active ? "当前" : "待挑战";
         TcRect c = { row.x + i * (width + gap), row.y, width, row.h };
         char name[20];
@@ -120,17 +120,17 @@ static void route_page(const TuiApp *a, Layout l)
     const char *const labels[] = { waiting ? "开始第 1 关" : "回到大厅", "取消" };
     ui_title(l, "03", waiting ? "三关试炼" : passed ? "三关全部通过" : "本次试炼结束", "CHALLENGE");
     route_nodes(a, (TcRect){ x, y, width, graph_h });
-    snprintf(line, sizeof(line), "%s    复活币 ×%d", difficulty_name(a->difficulty), a->revives);
+    snprintf(line, sizeof(line), "%s    复活币 ×%d", difficulty_name(a->difficulty), a->route.revives);
     tc_center((TcRect){ x, sy, width, 1 }, TC_LILAC, TC_BLACK, line);
     if (waiting) {
         tc_center((TcRect){ x, sy + 1, width, 1 }, TC_SOFT, TC_BLACK, "每关生成新密码，得分累计。");
         tc_center((TcRect){ x, sy + 2, width, 1 }, TC_SOFT, TC_BLACK, "用复活币可重试失败的关卡。");
     } else {
-        snprintf(line, sizeof(line), "累计 %d 分   ·   用时 %d 秒", a->total_score, a->total_seconds);
+        snprintf(line, sizeof(line), "累计 %d 分   ·   用时 %d 秒", a->route.score, a->route.seconds);
         tc_center((TcRect){ x, sy + 1, width, 1 }, TC_PAPER, TC_BLACK, line);
         if (tall) {
             snprintf(line, sizeof(line), "共用机会 %d  ·  提示 %d  ·  重复 %d",
-                     a->total_attempts, a->total_hints, a->total_duplicates);
+                     a->route.attempts, a->route.hints, a->route.duplicates);
             tc_center((TcRect){ x, sy + 2, width, 1 }, TC_SOFT, TC_BLACK, line);
         }
         tc_center((TcRect){ x, sy + (tall ? 3 : 2), width, 1 }, TC_CYAN, TC_BLACK,
@@ -448,6 +448,8 @@ static void profile_page(const TuiApp *a, Layout l)
         tc_printf(x + 1, sy, w - 2, unlocked ? TC_LILAC : TC_SOFT, bg, "%s %s", unlocked ? "◆" : "◇", ui_achievement[i]);
         tc_text(x + 14, sy, w - 15, TC_MUTED, bg, achievement_note[i]);
     }
+    tc_printf(b.x, y + b.h - 2, b.w, TC_LILAC, TC_BLACK,
+              "每日 %d 天  限时 %d 分  连胜 %d 局", daily_streak(p, daily_today()), p->sprint_best, p->best_chain);
     ui_scroll(bottom(l, b.w), a->scroll, ACH_COUNT, cap);
     ui_back(l);
 }
@@ -463,12 +465,15 @@ static const HelpLine controls[] = {
     {"F2", "打开十六进制表，可填入字符。"},
     {"F3", "查看本局状态和完整历史。"},
     {"F4", "消耗一次机会获取提示。"},
-    {"F5", "确认后以同一难度重开本局。"},
+    {"F5", "重开本局，每日和限时除外。"},
+    {"F6", "单局和三关保存后返回大厅。"},
+    {"大厅", "D 每日  T 限时  L 教学"},
+    {"", "C 续玩  P 玩家  R 回放"},
     {"指令", "按 / 打开指令栏，再回车执行。"},
     {"", "HINT HELP TABLE STATUS"},
-    {"", "RESTART MENU"},
+    {"", "RESTART MENU SAVE END"},
     {"音画", "F7 动效、F8 音乐、F9 音效。"},
-    {"设置", "F10 调整音量和音画偏好。"}
+    {"设置", "F10 设置，T 换主题，F 切换闪烁。"}
 };
 
 static const HelpLine rules[] = {
@@ -488,6 +493,10 @@ static const HelpLine rules[] = {
     {"换手", "每局互换先手，平局加赛。"},
     {"交接", "双方完成才记录本局。"},
     {"档案", "同名记个人成绩，整场胜出获成就。"},
+    {"每日", "本机每天同一题，首次完成计分。"},
+    {"限时", "60 秒连胜，失败重新累积连胜。"},
+    {"教学", "按示例操作，不写入成绩。"},
+    {"访客", "不保存进度、榜单或回放。"},
     {"榜单", "每种玩法和难度各保留前五。"},
     {"回放", "大厅按 R 回看最近 20 个回合。"}
 };
@@ -616,28 +625,33 @@ static void status_page(const TuiApp *a, Layout l)
 static void settings_page(const TuiApp *a, Layout l)
 {
     TcRect b = l.body;
-    int width = ui_min(78, b.w);
-    int x = b.x + (b.w - width) / 2;
-    int y = b.y + 2;
-    int tall = b.h >= 17;
+    int width = ui_min(72, b.w), x = b.x + (b.w - width) / 2;
+    int tall = b.h >= 17, y = b.y + (tall ? 3 : 1);
+    int vy = y + (tall ? 4 : 2), my = vy + (tall ? 4 : 2);
     const int audio_ids[] = { A_MUSIC, A_EFFECTS };
     const char *const audio_labels[] = { a->music_on ? "F8 音乐 开" : "F8 音乐 关", a->effects_on ? "F9 音效 开" : "F9 音效 关" };
+    const int video_ids[] = { A_MOTION, A_FLASH };
+    const char *const video_labels[] = { a->reduced ? "F7 动效 精简" : "F7 动效 完整", a->settings.flash ? "F 闪烁 开" : "F 闪烁 关" };
+    static const char *const themes[] = { "T  主题   ‹  蓝紫  ›", "T  主题   ‹  青绿  ›", "T  主题   ‹  黑白  ›" };
+    int i;
     ui_title(l, "10", "声音与动效", "PREFERENCES");
-    ui_panel((TcRect){ x, y, width, tall ? 8 : 6 }, " 音频 ", TC_CYAN);
-    ui_buttons((TcRect){ x + 2, y + 1, width - 4, tall ? 3 : 1 }, audio_ids, audio_labels, 2, -1);
-    int vy = y + (tall ? 5 : 3);
-    ui_button((TcRect){ x + 2, vy, 5, 1 }, A_VOL_DOWN, "−", BUTTON_PLAIN);
-    ui_button((TcRect){ x + width - 7, vy, 5, 1 }, A_VOL_UP, "+", BUTTON_PLAIN);
-    tc_printf(x + 8, vy, 12, TC_PAPER, TC_PANEL, "音量 %d%%", a->settings.volume);
-    tc_meter(x + 20, vy, width - 28, a->settings.volume, 100, TC_CYAN, TC_GLOW2, TC_PANEL);
-    tc_text(x + 2, vy + 1, width - 4, sound_available() ? TC_MUTED : TC_DANGER, TC_PANEL,
-            !sound_available() ? "未检测到可用音频设备" :
-            sound_has_music() ? "声场  /  双场景配乐与街机音效" : "声场  /  仅音效，未载入课堂配乐");
-    int my = y + (tall ? 10 : 6);
-    ui_button((TcRect){ x + 2, my, width - 4, 1 }, A_MOTION, a->reduced ? "F7 动效  精简" : "F7 动效  完整", BUTTON_PRIMARY);
+    ui_panel((TcRect){ x, y, width, tall ? 7 : 4 }, NULL, TC_CYAN);
+    ui_buttons((TcRect){ x + 1, y + tall, width - 2, tall ? 2 : 1 }, audio_ids, audio_labels, 2, -1);
+    ui_button((TcRect){ x + 1, vy, 5, 1 }, A_VOL_DOWN, "−", BUTTON_PLAIN);
+    ui_button((TcRect){ x + width - 6, vy, 5, 1 }, A_VOL_UP, "+", BUTTON_PLAIN);
+    tc_printf(x + 7, vy, 12, TC_PAPER, TC_PANEL, "音量 %d%%", a->settings.volume);
+    tc_meter(x + 19, vy, width - 26, a->settings.volume, 100, TC_CYAN, TC_GLOW2, TC_PANEL);
+    tc_center((TcRect){ x + 1, vy + 1, width - 2, 1 }, sound_available() ? TC_MUTED : TC_DANGER, TC_PANEL,
+              !sound_available() ? "未检测到可用音频设备" :
+              sound_has_music() ? "双场景配乐与街机音效" : "仅音效，未载入课堂配乐");
+    ui_buttons((TcRect){ x, my, width, 1 }, video_ids, video_labels, 2, -1);
+    ui_button((TcRect){ x, my + 2, width, 1 }, A_THEME, themes[a->settings.theme], BUTTON_PRIMARY);
+    for (i = 0; i < width; ++i) {
+        tc_pixel(x + i, my + 3, 0x2501, tc_gradient(i, width), TC_BLACK);
+    }
     if (tall) {
-        tc_center((TcRect){ x, my + 2, width, 1 }, TC_SOFT, TC_BLACK, "精简模式跳过开场并关闭持续粒子与扫光。");
-        tc_center((TcRect){ x, my + 3, width, 1 }, TC_MUTED, TC_BLACK, "调整即时生效，并保存到本地。");
+        tc_center((TcRect){ x, my + 4, width, 1 }, TC_SOFT, TC_BLACK,
+                  !a->profile->slot ? "访客设置仅本次生效" : "设置跟随当前玩家 · 精简动效会关闭闪烁");
     }
     ui_back(l);
 }
@@ -648,17 +662,40 @@ static void confirm_page(const TuiApp *a, Layout l)
     int width = ui_min(68, b.w);
     int x = b.x + (b.w - width) / 2;
     int y = b.y + ui_max(1, (b.h - 9) / 2);
-    const char *title = a->confirm == CONFIRM_EXIT ? "退出游戏？" : a->confirm == CONFIRM_RESTART ? "重开当前回合？" :
-                        a->confirm == CONFIRM_HANDOFF ? "取消本场对战？" : "放弃当前回合？";
-    const char *description = a->confirm == CONFIRM_EXIT ? "已完成的成绩和设置均保存在本地。" :
-                              a->confirm == CONFIRM_RESTART ? "当前进度作废，难度保持不变。" :
-                              a->mode == MODE_DUEL ? "本局双方不计分，已完成的局保留。" : "当前回合不会写入成绩。";
-    const int ids[] = { A_CANCEL, A_CONFIRM };
-    const char *const labels[] = { "继续留在这里", "确认" };
+    int save = a->confirm == CONFIRM_ABANDON && tui_can_save(a);
+    const char *title = "放弃当前回合？";
+    const char *description = "当前回合不会写入成绩。";
+    const int ids[] = { A_CANCEL, A_CONFIRM, A_SAVE };
+    const char *labels[] = { "继续", "确认", "保存退出" };
+    if (a->confirm == CONFIRM_EXIT) {
+        title = "退出游戏？";
+        description = a->profile->slot ? "已完成的成绩和设置已保存。" : "访客进度将在退出时清空。";
+    } else if (a->confirm == CONFIRM_RESTART) {
+        title = "重开当前回合？";
+        description = "当前进度作废，难度保持不变。";
+    } else if (a->confirm == CONFIRM_SAVE) {
+        title = "覆盖原来的存档？";
+        description = "只替换当前玩家的同玩法存档。";
+        labels[1] = "覆盖并保存";
+    } else if (a->mode == MODE_DUEL) {
+        title = a->confirm == CONFIRM_HANDOFF ? "取消本场对战？" : title;
+        description = "本局双方不计分，已完成的局保留。";
+    } else if (a->mode == MODE_DAILY) {
+        title = "离开每日挑战？";
+        if (!a->practice && a->profile->slot) { description = "已提交的步骤会保留到今天结束。"; }
+    } else if (a->mode == MODE_SPRINT) {
+        title = "提前结算限时连胜？";
+        description = "计时继续，只保留已完成的回合。";
+        labels[1] = "结算";
+    } else if (save) {
+        title = "离开当前回合？";
+        description = "选择保存退出可在大厅按 C 续玩。";
+        labels[1] = "放弃";
+    }
     ui_panel((TcRect){ x, y, width, 7 }, " ◇  确认 ", TC_CYAN);
     tc_center((TcRect){ x + 1, y + 2, width - 2, 1 }, TC_WHITE, TC_PANEL, title);
     tc_center((TcRect){ x + 1, y + 4, width - 2, 1 }, TC_SOFT, TC_PANEL, description);
-    ui_buttons((TcRect){ x + 2, y + 5, width - 4, 1 }, ids, labels, 2, 0);
+    ui_buttons((TcRect){ x + 2, y + 5, width - 4, 1 }, ids, labels, save ? 3 : 2, 0);
 }
 
 int ui_max_scroll(const TuiApp *a)

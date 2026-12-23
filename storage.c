@@ -19,6 +19,12 @@ typedef char PathChar;
 
 #define PATH_CAP 512
 
+void storage_name(char out[STORAGE_NAME], int slot, const char *base)
+{
+    if (slot == 1) { snprintf(out, STORAGE_NAME, "%s", base); }
+    else { snprintf(out, STORAGE_NAME, "player%d-%s", slot, base); }
+}
+
 static int data_path(PathChar path[PATH_CAP], const char *name, int temporary)
 {
 #ifdef _WIN32
@@ -50,6 +56,17 @@ FILE *storage_read(const char *name)
     return _wfopen(path, L"rb");
 #else
     return fopen(path, "rb");
+#endif
+}
+
+int storage_remove(const char *name)
+{
+    PathChar path[PATH_CAP];
+    if (!data_path(path, name, 0)) { return 0; }
+#ifdef _WIN32
+    return DeleteFileW(path) || GetLastError() == ERROR_FILE_NOT_FOUND;
+#else
+    return remove(path) == 0 || errno == ENOENT;
 #endif
 }
 

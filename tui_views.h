@@ -24,6 +24,7 @@ void ui_arena(const TuiApp *a, Layout l);
 void ui_history(const TuiApp *a, TcRect rect, int offset, int classic);
 void ui_exclusions(const TuiApp *a, TcRect rect, int background);
 void ui_result(const TuiApp *a, Layout l);
+void ui_challenges(const TuiApp *a, Layout l);
 void ui_pages(const TuiApp *a, Layout l);
 int ui_max_scroll(const TuiApp *a);
 extern const char *const ui_achievement[ACH_COUNT];

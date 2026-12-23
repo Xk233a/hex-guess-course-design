@@ -28,7 +28,10 @@
 #define MAX_H 56
 #define MAX_TARGETS 96
 #define VT_SIZE (MAX_W * MAX_H * 47 + 4096)
-static struct { unsigned char r, g, b; WORD native; } palette[TC_COLORS] = {
+typedef struct { unsigned char r, g, b; WORD native; } Color;
+static Color palette[TC_COLORS];
+static int current_theme;
+static const Color original[TC_COLORS] = {
     {   8,  12,  30,  0 },
     {  11,  18,  43,  0 },
     {  16,  27,  54,  0 },
@@ -100,6 +103,7 @@ static void ramp(int first, int last, unsigned from, unsigned to, WORD native)
 
 static void init_palette(void)
 {
+    memcpy(palette, original, sizeof(palette));
     ramp(TC_GRADIENT, TC_GRADIENT+15, 0x58f5ff, 0x849eff, 11);
     ramp(TC_GRADIENT+16, TC_GRADIENT+31, 0x8d9aff, 0xf3a9ff, 13);
     ramp(TC_SKY, TC_SKY+11, 0x66d9f8, 0x7d83ed, 3);
@@ -243,7 +247,9 @@ void tc_close(void)
 static void clear_viewport(void)
 {
     if (con.vt) {
-        control_sequence(L"\x1b[0m\x1b[48;2;8;12;30m\x1b[2J\x1b[H");
+        control_sequence(current_theme == 2 ? L"\x1b[0m\x1b[48;2;0;0;0m\x1b[2J\x1b[H" :
+                         current_theme == 1 ? L"\x1b[0m\x1b[48;2;4;20;22m\x1b[2J\x1b[H" :
+                                              L"\x1b[0m\x1b[48;2;8;12;30m\x1b[2J\x1b[H");
     } else {
         int y;
         DWORD written;
@@ -255,6 +261,39 @@ static void clear_viewport(void)
         }
     }
     con.redraw = 1;
+}
+
+void tc_theme(int theme)
+{
+    int i;
+    if (theme == current_theme) { return; }
+    current_theme = theme;
+    init_palette();
+    if (theme == 1) {
+        /* Change the interface and the sky while keeping natural skin tones. */
+        static const Color mint[] = {
+            {4,20,22,0}, {8,30,35,0}, {12,41,46,0}, {11,73,74,3}, {39,116,119,3},
+            {126,184,182,7}, {171,222,215,7}, {218,251,240,15}, {247,255,247,15},
+            {86,242,198,10}, {180,255,211,15}, {239,227,144,14}, {249,213,122,14},
+            {255,148,136,12}, {82,36,39,4}, {145,245,251,11}, {13,74,83,3}, {84,171,162,3}
+        };
+        memcpy(palette, mint, sizeof(mint));
+        ramp(TC_GLOW0, TC_GLOW6, 0x0d3237, 0x84fede, 10);
+        ramp(TC_GRADIENT, TC_GRADIENT+15, 0x62e8fb, 0x61ffc3, 11);
+        ramp(TC_GRADIENT+16, TC_GRADIENT+31, 0x68ffbe, 0xffe887, 14);
+        ramp(TC_SKY, TC_SKY+23, 0x92ecca, 0x0a272c, 3);
+        ramp(TC_FOCUS, TC_FOCUS+15, 0x156353, 0x163f54, 3);
+    } else if (theme == 2) {
+        for (i = 0; i < TC_COLORS; ++i) {
+            Color c = palette[i];
+            int shade = (c.r * 3 + c.g * 6 + c.b) / 10;
+            if (i == TC_BLACK) { shade = 0; }
+            if (i == TC_MUTED || i == TC_DANGER) { shade = 204; }
+            if (i == TC_WHITE || i == TC_LILAC || i == TC_CYAN) { shade = 255; }
+            palette[i] = (Color){ shade, shade, shade, shade < 40 ? 0 : shade < 100 ? 8 : shade < 185 ? 7 : 15 };
+        }
+    }
+    clear_viewport();
 }
 
 void tc_clear_targets(void)

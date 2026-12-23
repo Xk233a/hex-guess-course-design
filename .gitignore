@@ -17,6 +17,10 @@ replays.txt
 replays.txt.tmp
 tui-settings.txt
 tui-settings.txt.tmp
+player[2-4]-*.txt
+player[2-4]-*.txt.tmp
+save-*.txt
+save-*.txt.tmp
 __pycache__/
 *.pyc
 

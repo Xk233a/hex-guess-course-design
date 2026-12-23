@@ -23,6 +23,7 @@ typedef struct {
 } TcEvent;
 
 int tc_open(void);
+void tc_theme(int theme);
 void tc_close(void);
 uint64_t tc_now(void);
 int tc_begin(int focus);

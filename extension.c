@@ -28,7 +28,7 @@
 #include <windows.h>
 #endif
 
-#define SAVE_VERSION 1
+#define SAVE_VERSION 2
 
 const char HEX_POOL[] = "0123456789ABCDEF";
 
@@ -678,6 +678,8 @@ static void print_main_help(void)
     printf("  HELP  规则说明     TABLE  HEX 对照     STATUS  当前档案\n");
     printf("  MENU  返回主菜单   S  三局两胜   R  对局回放\n");
     print_rule_line();
+    puts("  D 每日挑战   T 限时连胜   L 新手教学   C 续玩   P 切换玩家");
+    puts("  每日仅首次完成计分，限时 60 秒内连胜加分。单局和三关输入 SAVE 保存并离开。");
     print_section("RULE MAP");
     printf("一、基础功能\n");
     printf("  1. 0-9 猜数：电脑生成 0-9，猜错时提示太大或太小，直到猜中。\n");
@@ -727,7 +729,7 @@ static void print_game_help(const GameState *state)
     printf("对局指令：HINT（%s） | HELP（帮助） | TABLE（对照表）\n",
            state->max_hints > 0 ? "提示，消耗1次机会" : "困难模式不可用");
     printf("          STATUS（状态） | RESTART（重新开始当前局） | MENU（返回主菜单）\n");
-    printf("RESTART 放弃当前进度并立即重开同一难度的一局，不计入统计，也不消耗复活币。\n");
+    puts("单局和三关输入 SAVE 保存并退出。每日和限时不能重开，限时输入 END 提前结算。");
     printf("反馈标记：+ 位置正确 | o 字符正确但位置错误 | - 字符不在密码中\n");
     print_footer("COMMANDS ONLINE  /  输入密码或指令继续当前对局");
 }
@@ -851,7 +853,7 @@ static void print_round_summary(const RoundResult *result, const char *secret)
         printf("最终得分: 0\n");
         printf("提示：可以输入 HELP 查看规则，下一局继续尝试。\n");
     }
-    print_footer(result->won ? "ROUND COMPLETE  /  成绩可以写入档案与排行榜"
+    print_footer(result->won ? "ROUND COMPLETE  /  本回合已破译"
                                  : "ROUND CLOSED  /  可以重新挑战当前难度");
 }
 /* ------------------------------------------------------------------------- */
@@ -861,6 +863,7 @@ static void print_round_summary(const RoundResult *result, const char *secret)
 static void profile_init(Profile *profile)
 {
     memset(profile, 0, sizeof(*profile));
+    profile->slot = 1;
     snprintf(profile->name, sizeof(profile->name), "Player");
 }
 
@@ -883,13 +886,17 @@ int parse_nonnegative_int(const char *text, int *value_out)
     return 1;
 }
 
-static int profile_load(Profile *profile)
+int profile_read(Profile *profile, int slot)
 {
     char line[LINE_LEN];
     FILE *file;
 
+    char path[STORAGE_NAME];
     profile_init(profile);
-    file = storage_read(PROFILE_FILE);
+    profile->slot = slot;
+    if (slot == 0) { strcpy(profile->name, "访客"); return 1; }
+    storage_name(path, slot, PROFILE_FILE);
+    file = storage_read(path);
     if (file == NULL) {
         return 0;
     }
@@ -921,6 +928,13 @@ static int profile_load(Profile *profile)
             profile->best_score = value;
         } else if (strcmp(line, "achievements") == 0 && parse_nonnegative_int(equals + 1, &value)) {
             profile->achievements = value;
+        } else if (parse_nonnegative_int(equals + 1, &value)) {
+            if (!strcmp(line, "daily_date") && daily_valid(value)) { profile->daily_date = value; }
+            if (!strcmp(line, "daily_streak") && value <= 3660000) { profile->daily_streak = value; }
+            if (!strcmp(line, "daily_score") && value <= 155) { profile->daily_score = value; }
+            if (!strcmp(line, "daily_won") && value <= 1) { profile->daily_won = value; }
+            if (!strcmp(line, "sprint_best")) { profile->sprint_best = value; }
+            if (!strcmp(line, "best_chain")) { profile->best_chain = value; }
         }
     }
     fclose(file);
@@ -932,24 +946,44 @@ static int profile_load(Profile *profile)
     return 1;
 }
 
+int profile_name_available(int slot, const char *name)
+{
+    Profile other;
+    int i;
+    for (i = 1; i <= PLAYER_SLOTS; i++) {
+        if (i != slot && profile_read(&other, i) && string_equal_ignore_case(name, other.name)) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
 int profile_save(const Profile *profile)
 {
-    FILE *file = storage_stage(PROFILE_FILE);
+    char path[STORAGE_NAME];
+    FILE *file;
+    if (!profile->slot) { return 1; }
+    storage_name(path, profile->slot, PROFILE_FILE);
+    file = storage_stage(path);
     if (file) {
         int ok = fprintf(file, "version=%d\nname=%s\ngames=%d\nwins=%d\n"
-                        "total_score=%d\nbest_score=%d\nachievements=%d\n",
+                        "total_score=%d\nbest_score=%d\nachievements=%d\n"
+                        "daily_date=%d\ndaily_streak=%d\ndaily_score=%d\ndaily_won=%d\n"
+                        "sprint_best=%d\nbest_chain=%d\n",
                         SAVE_VERSION, profile->name, profile->games, profile->wins,
-                        profile->total_score, profile->best_score, profile->achievements) >= 0;
-        if (storage_commit(PROFILE_FILE, file, ok)) { return 1; }
+                        profile->total_score, profile->best_score, profile->achievements,
+                        profile->daily_date, profile->daily_streak, profile->daily_score,
+                        profile->daily_won, profile->sprint_best, profile->best_chain) >= 0;
+        if (storage_commit(path, file, ok)) { return 1; }
     }
-    report_data_error("无法写入个人统计文件 %s，已保留原档案。", PROFILE_FILE);
+    report_data_error("无法写入个人统计文件 %s，已保留原档案。", path);
     return 0;
 }
 
 static void print_profile_screen(const Profile *profile)
 {
     int losses = profile->games - profile->wins;
-    int win_rate = profile->games > 0 ? (profile->wins * 100 / profile->games) : 0;
+    int win_rate = profile->games > 0 ? ((int)((long long)profile->wins * 100 / profile->games)) : 0;
     int average = profile->games > 0 ? (profile->total_score / profile->games) : 0;
     int i;
 
@@ -968,6 +1002,9 @@ static void print_profile_screen(const Profile *profile)
         print_meter("WIN RATE", 0, 1);
     }
 
+    printf("每日挑战连续完成 %d 天    限时最高 %d 分    最长连胜 %d 局\n",
+           daily_streak(profile, daily_today()), profile->sprint_best, profile->best_chain);
+    if (profile->daily_date == daily_today()) { printf("今日首次成绩 %d 分\n", profile->daily_score); }
     print_section("ACHIEVEMENT GRID");
     printf("\n成就列表:\n");
     for (i = 0; i < ACH_COUNT; i++) {
@@ -984,7 +1021,7 @@ static void print_profile_screen(const Profile *profile)
         }
         printf("  [%s] %s\n", unlocked ? "已解锁" : "未解锁", name);
     }
-    print_footer("PROFILE SYNCED  /  统计文件会在退出时保存");
+    print_footer(profile->slot ? "P  切换本地玩家" : "访客模式 · 离开后不保留任何数据");
 }
 
 int grant_achievement(Profile *profile, int bit)
@@ -1022,10 +1059,11 @@ int apply_round_to_profile(Profile *profile, const RoundResult *result, int duel
     int earned = 0;
     int newly;
 
-    profile->games++;
+    if (profile->games < 1000000000) { profile->games++; }
     if (result->won) {
-        profile->wins++;
-        profile->total_score += result->score;
+        if (profile->wins < profile->games) { profile->wins++; }
+        profile->total_score = profile->total_score > 1000000000 - result->score ?
+                               1000000000 : profile->total_score + result->score;
         if (result->score > profile->best_score) {
             profile->best_score = result->score;
         }
@@ -1070,6 +1108,11 @@ static int ensure_profile_name(Profile *profile, int *profile_loaded)
         return 0;
     }
     copy_clean_name(line, profile->name, sizeof(profile->name), "Player");
+    if (!profile_name_available(profile->slot, profile->name)) {
+        puts("已有同名玩家，请按 P 切换或使用其他昵称。");
+        profile_init(profile);
+        return 0;
+    }
     *profile_loaded = 1;
     profile_save(profile);
     printf("欢迎你，%s。\n", profile->name);
@@ -1150,8 +1193,15 @@ static void replay_show(void)
 /* 单局全功能对局                                                             */
 /* ------------------------------------------------------------------------- */
 
+typedef struct {
+    Profile *owner;
+    Route *route;
+    const Checkpoint *resume;
+    Sprint *sprint;
+} PlainRun;
+
 static RoundResult play_expert_round(const char *player_name, const char *title,
-                                     Difficulty difficulty, PlayKind kind, int number, Replay *turn)
+                                     Difficulty difficulty, PlayKind kind, int number, Replay *turn, PlainRun run)
 {
     GameState state;
     RoundResult result;
@@ -1164,8 +1214,17 @@ static RoundResult play_expert_round(const char *player_name, const char *title,
     int seconds;
     time_t end_time;
 
-    game_state_init(&state, difficulty);
-    generate_secret(state.secret);
+    int practice = kind == PLAY_DAILY && number <= run.owner->daily_date;
+    if (run.resume) {
+        state = run.resume->round.game;
+        state.start_time = time(NULL) - run.resume->round.result.seconds;
+        printf("已恢复存档，接续用时 %d 秒。\n", run.resume->round.result.seconds);
+        print_game_status(&state);
+    } else {
+        game_state_init(&state, difficulty);
+        if (kind == PLAY_DAILY) { daily_secret(number, state.secret); }
+        else { generate_secret(state.secret); }
+    }
 
     print_title(title);
     print_section("ROUND LOADOUT");
@@ -1178,7 +1237,11 @@ static RoundResult play_expert_round(const char *player_name, const char *title,
         printf("规则：简单模式每局可使用 %d 次提示，每次提示消耗 1 次机会。\n",
                state.max_hints);
     }
-    printf("输入任意指令可查看更多功能：HINT / HELP / TABLE / STATUS / RESTART / MENU。\n");
+    puts("指令：HINT / HELP / TABLE / STATUS / MENU");
+    if (kind == PLAY_SOLO || kind == PLAY_ROUTE) {
+        puts(run.owner->slot ? "RESTART 重开 · SAVE 保存并返回大厅（覆盖本玩法旧存档）" : "RESTART 重开 · 访客不存档");
+    } else if (kind == PLAY_DUEL || kind == PLAY_SERIES) { puts("RESTART 重开本回合"); }
+    else if (run.sprint) { puts("END 提前结算 · 计时期间无法存档或重开"); }
     print_life_and_pattern(&state);
 
     for (;;) {
@@ -1186,10 +1249,18 @@ static RoundResult play_expert_round(const char *player_name, const char *title,
             break;
         }
 
+        if (kind == PLAY_DAILY && !practice && run.owner->slot && state.attempts_used) {
+            checkpoint_store(run.owner, kind, number, NULL, &state, "");
+        }
         printf("\n[第 %d 次有效机会] 输入三位密码或指令: ", state.attempts_used + 1);
-        status = read_input_line(NULL, line, sizeof(line));
+        if (run.sprint) {
+            putchar('\n');
+            fflush(stdout);
+            status = sprint_input(run.sprint, line);
+        } else { status = read_input_line(NULL, line, sizeof(line)); }
         if (status == 0) {
-            printf("\n输入结束，本局中止。\n");
+            if (run.sprint) { puts("\n本轮停止输入。"); }
+            else { printf("\n输入结束，本局中止。\n"); }
             abandoned = 1;
             break;
         }
@@ -1219,12 +1290,22 @@ static RoundResult play_expert_round(const char *player_name, const char *title,
             print_game_status(&state);
             continue;
         }
+        if (!strcmp(token, "SAVE")) {
+            if (kind != PLAY_SOLO && kind != PLAY_ROUTE) { puts("本玩法不支持手动存档。"); continue; }
+            if (!run.owner->slot) { puts("访客不存档。"); continue; }
+            if (!checkpoint_store(run.owner, kind, 0, run.route, &state, "")) { continue; }
+            puts("进度已保存，回大厅输入 C 继续。");
+            abandoned = 1;
+            break;
+        }
+        if (run.sprint && !strcmp(token, "END")) { abandoned = 1; break; }
         if (strcmp(token, "MENU") == 0) {
             printf("已结束当前对局并返回主菜单。\n");
             abandoned = 1;
             break;
         }
         if (strcmp(token, "RESTART") == 0) {
+            if (kind == PLAY_DAILY || run.sprint) { puts("挑战中不能重开，机会不变。"); continue; }
             printf("已放弃当前进度，重新开始本局（本次尝试不计入统计）。\n");
             restart_requested = 1;
             abandoned = 1;
@@ -1299,7 +1380,7 @@ static RoundResult play_expert_round(const char *player_name, const char *title,
         replay_capture(turn ? turn : &saved, &state, &result, player_name, kind, number);
         if (!turn) {
             print_round_summary(&result, state.secret);
-            replay_store(&saved, 1);
+            if (run.owner->slot && !practice) { replay_store(&saved, 1); }
         }
     }
     return result;
@@ -1319,26 +1400,35 @@ static void update_local_profile(Profile *profile, int *profile_loaded,
 /* 闯关模式                                                                   */
 /* ------------------------------------------------------------------------- */
 
-static void play_challenge_mode(Profile *profile, int *profile_loaded)
+static void play_solo(Profile *profile, int *loaded, const Checkpoint *save)
 {
     Difficulty difficulty;
-    int level = 1;
-    int revivals_left = 1;
-    int total_score = 0;
-    int total_attempts = 0;
-    int total_hints = 0;
-    int total_duplicates = 0;
-    int total_seconds = 0;
-    int ranked;
-    int newly;
+    if (save) { difficulty = save->round.game.difficulty; }
+    else if (!prompt_difficulty(&difficulty) || !ensure_profile_name(profile, loaded)) { return; }
+    for (;;) {
+        RoundResult result = play_expert_round(profile->name, "三位十六进制密码 - 全功能模式",
+                                   difficulty, PLAY_SOLO, 1, NULL, (PlainRun){ profile, NULL, save, NULL });
+        save = NULL;
+        if (result.restart_requested) { continue; }
+        if (!result.abandoned) {
+            update_local_profile(profile, loaded, &result, 0);
+            if (profile->slot) { leaderboard_add_round(profile->name, &result, difficulty_name(difficulty)); }
+        }
+        break;
+    }
+}
+
+static void play_challenge_mode(Profile *profile, int *profile_loaded, const Checkpoint *save)
+{
+    Difficulty difficulty;
+    Route route = { .level = 1, .revives = 1 };
+    int ranked, newly;
     char mode_label[MODE_LEN];
 
-    if (!prompt_difficulty(&difficulty)) {
-        return;
-    }
-    if (!ensure_profile_name(profile, profile_loaded)) {
-        return;
-    }
+    if (save) {
+        difficulty = save->round.game.difficulty;
+        route = save->route;
+    } else if (!prompt_difficulty(&difficulty) || !ensure_profile_name(profile, profile_loaded)) { return; }
 
     print_title("闯关模式：连续 3 关");
     print_section("CHALLENGE ROUTE");
@@ -1347,24 +1437,27 @@ static void play_challenge_mode(Profile *profile, int *profile_loaded)
            difficulty_name(difficulty), difficulty_max_attempts(difficulty),
            difficulty == DIFFICULTY_HARD ? "不提供提示" : "每关 2 次提示");
     printf("三关累计得分，全程拥有 1 枚复活币。\n");
+    if (save) { printf("存档进度 第 %d 关，累计 %d 分，剩余复活币 %d 枚。\n", route.level, route.score, route.revives); }
     printf("失败时可使用复活币重新挑战当前关；放弃或复活币用完后闯关结束。\n");
     printf("复活重试会保留此前已用机会与时间记录，但只有成功关卡计入累计得分。\n");
     print_meter("LEVEL", 0, 3);
 
-    while (level <= 3) {
+    while (route.level <= 3) {
         char title[96];
         RoundResult result;
         int newly;
 
-        snprintf(title, sizeof(title), "闯关模式 - 第 %d/3 关", level);
-        print_section(level == 1 ? "NODE 01 / START" :
-                          level == 2 ? "NODE 02 / CONTINUE" :
+        snprintf(title, sizeof(title), "闯关模式 - 第 %d/3 关", route.level);
+        print_section(route.level == 1 ? "NODE 01 / START" :
+                          route.level == 2 ? "NODE 02 / CONTINUE" :
                                        "NODE 03 / FINAL");
-        print_meter("LEVEL", level - 1, 3);
-        result = play_expert_round(profile->name, title, difficulty, PLAY_ROUTE, level, NULL);
+        print_meter("LEVEL", route.level - 1, 3);
+        result = play_expert_round(profile->name, title, difficulty, PLAY_ROUTE, route.level, NULL,
+                                   (PlainRun){ profile, &route, save, NULL });
+        save = NULL;
         if (result.restart_requested) {
             printf("第 %d 关重新开始，本次尝试不计入统计，复活币仍为 %d 枚。\n",
-                   level, revivals_left);
+                   route.level, route.revives);
             continue;
         }
         if (result.abandoned) {
@@ -1372,32 +1465,28 @@ static void play_challenge_mode(Profile *profile, int *profile_loaded)
             return;
         }
 
-        total_attempts += result.attempts_used;
-        total_hints += result.hints_used;
-        total_duplicates += result.duplicates;
-        total_seconds += result.seconds;
+        route_add(&route, &result);
 
         newly = apply_round_to_profile(profile, &result, 0);
         profile_save(profile);
         print_new_achievements(newly);
 
         if (result.won) {
-            total_score += result.score;
             printf("\n第 %d 关通过！本关 %d 分，闯关累计 %d 分。\n",
-                   level, result.score, total_score);
-            level++;
+                   route.level, result.score, route.score);
+            route.level++;
             continue;
         }
 
-        printf("\n第 %d 关失败，当前累计得分：%d 分。\n", level, total_score);
-        if (revivals_left > 0 &&
+        printf("\n第 %d 关失败，当前累计得分：%d 分。\n", route.level, route.score);
+        if (route.revives > 0 &&
             ask_yes_no("是否使用唯一的复活币重新挑战本关？(Y/N): ")) {
-            revivals_left--;
-            printf("复活币已使用，重新挑战第 %d 关。\n", level);
+            route.revives--;
+            printf("复活币已使用，重新挑战第 %d 关。\n", route.level);
             continue;
         }
 
-        printf("\n闯关结束：未完成 3 关，累计得分 %d 分。\n", total_score);
+        printf("\n闯关结束：未完成 3 关，累计得分 %d 分。\n", route.score);
         return;
     }
 
@@ -1409,23 +1498,23 @@ static void play_challenge_mode(Profile *profile, int *profile_loaded)
         ScoreEntry entry;
         memset(&entry, 0, sizeof(entry));
         copy_clean_name(profile->name, entry.name, sizeof(entry.name), "玩家");
-        entry.score = total_score;
-        entry.attempts = total_attempts;
-        entry.seconds = total_seconds;
-        entry.hints = total_hints;
-        entry.duplicates = total_duplicates;
+        entry.score = route.score;
+        entry.attempts = route.attempts;
+        entry.seconds = route.seconds;
+        entry.hints = route.hints;
+        entry.duplicates = route.duplicates;
         format_mode_label(mode_label, "闯关三关", difficulty);
         snprintf(entry.mode, sizeof(entry.mode), "%s", mode_label);
-        ranked = leaderboard_add(&entry);
+        ranked = profile->slot && leaderboard_add(&entry);
     }
 
     print_title("闯关成功：三关全部完成");
     printf("玩家: %s\n", profile->name);
     printf("难度: %s\n", difficulty_name(difficulty));
     printf("累计得分: %d    总有效机会: %d    总用时: %d 秒\n",
-           total_score, total_attempts, total_seconds);
+           route.score, route.attempts, route.seconds);
     printf("总提示次数: %d    总重复猜测: %d 次    剩余复活币: %d\n",
-           total_hints, total_duplicates, revivals_left);
+           route.hints, route.duplicates, route.revives);
     if (ranked) { puts("成绩已写入排行榜。"); }
 }
 
@@ -1559,7 +1648,7 @@ static void play_duel_mode(Profile *profile, int *profile_loaded, int series)
             snprintf(title, sizeof(title), "双人对战 - 玩家 %d 回合", player + 1);
             do {
                 result = play_expert_round(names[player], title, difficulty, series ? PLAY_SERIES : PLAY_DUEL,
-                                           match.completed + 1, &match.turns[player]);
+                                           match.completed + 1, &match.turns[player], (PlainRun){ .owner = profile });
             } while (result.restart_requested);
             if (result.abandoned) {
                 printf("玩家 %d 中止对局，本局未保存。\n", player + 1);
@@ -1614,6 +1703,40 @@ static int run_selftest(void)
     int i;
 
     printf("Running extension selftest...\n");
+
+    {
+        Profile player = { .daily_date = 20231231, .daily_streak = 4 };
+        RoundResult win = { .won = 1, .score = 155, .max_attempts = 8, .attempts_used = 1 };
+        RoundResult loss = { .attempts_used = 8, .max_attempts = 8 };
+        Sprint sprint = { .deadline = 61000 };
+        int achievements;
+        char one[4], two[4];
+        check_condition(daily_valid(20000229) && !daily_valid(19000229) &&
+                        !daily_valid(20261301) && !daily_valid(20260431), "calendar rejects invalid dates");
+        daily_secret(20260228, one);
+        daily_secret(20260228, two);
+        check_condition(!strcmp(one, two) && validate_guess(one, normalized) == VALID_OK,
+                        "daily seed gives a stable, valid secret");
+        check_condition(daily_finish(&player, 20240101, &win, &achievements) && player.daily_streak == 5,
+                        "daily streak crosses a year boundary");
+        check_condition(!daily_finish(&player, 20240101, &loss, &achievements) &&
+                        !daily_finish(&player, 20231231, &loss, &achievements) && player.games == 1 &&
+                        player.daily_score == 155, "practice and clock rollback preserve the first result");
+        check_condition(daily_finish(&player, 20240229, &loss, &achievements) && player.daily_streak == 1 &&
+                        daily_finish(&player, 20240301, &win, &achievements) && player.daily_streak == 2,
+                        "skipped days reset attendance and leap day loss counts");
+        check_condition(sprint_remaining(&sprint, 1000) == 60 && sprint_remaining(&sprint, 60999) == 1 &&
+                        !sprint_remaining(&sprint, 61000), "sprint ends at exact deadline");
+        for (i = 0; i < 7; ++i) { sprint_round(&sprint, &win); }
+        check_condition(sprint.bonus == 200 && sprint.score == 1285 && sprint.longest == 7,
+                        "sprint bonus caps at fifty");
+        sprint_round(&sprint, &loss);
+        check_condition(!sprint_round(&sprint, &win) && sprint.chain == 1 && sprint.longest == 7,
+                        "loss resets active chain only");
+        check_condition(lesson_accepts(0, "3bf") && !lesson_accepts(0, "HINT") &&
+                        lesson_accepts(1, "hint") && lesson_accepts(2, "A3F") && !lesson_accepts(3, "A3F"),
+                        "lesson accepts the guided steps in order");
+    }
 
     check_condition(validate_guess("1f2", normalized) == VALID_OK &&
                     strcmp(normalized, "1F2") == 0,
@@ -1944,6 +2067,139 @@ static int run_selftest(void)
 /* 主菜单与程序入口                                                           */
 /* ------------------------------------------------------------------------- */
 
+static void plain_players(Profile *p, int *loaded)
+{
+    Profile next;
+    int i, slot, exists;
+    char line[LINE_LEN], fallback[NAME_LEN];
+    print_title("切换玩家");
+    for (i = 1; i <= PLAYER_SLOTS; i++) {
+        if (profile_read(&next, i)) { printf("%d. %s  最高 %d 分\n", i, next.name, next.best_score); }
+        else { printf("%d. 新建档案\n", i); }
+    }
+    if (read_input_line("选择 1–4，G 访客，MENU 返回 > ", line, sizeof(line)) <= 0) { return; }
+    trim_inplace(line);
+    if (string_equal_ignore_case(line, "G")) { slot = 0; }
+    else if (!parse_nonnegative_int(line, &slot) || slot < 1 || slot > PLAYER_SLOTS) { return; }
+    if (*loaded && p->slot == slot) { return; }
+    exists = profile_read(&next, slot);
+    if (!exists) {
+        snprintf(fallback, sizeof(fallback), slot == 1 ? "Player" : "Player%d", slot);
+        if (read_input_line("请输入新玩家名称，MENU 取消 > ", line, sizeof(line)) <= 0) { return; }
+        trim_inplace(line);
+        if (string_equal_ignore_case(line, "MENU")) { return; }
+        copy_clean_name(line, next.name, sizeof(next.name), fallback);
+        if (!profile_name_available(slot, next.name)) { puts("已有同名玩家。"); return; }
+        if (!profile_save(&next)) { return; }
+    }
+    *p = next;
+    *loaded = 1;
+    printf("已切换到 %s%s\n", p->name, slot ? "" : " · 访客不写入任何文件");
+}
+
+static void plain_resume(Profile *p, int *loaded)
+{
+    Checkpoint saves[2];
+    int i, ok[2], choice;
+    char line[LINE_LEN];
+    if (!p->slot) { puts("访客没有续玩存档。"); return; }
+    print_title("存档续玩");
+    for (i = 0; i < 2; i++) {
+        ok[i] = checkpoint_load(p, i ? PLAY_ROUTE : PLAY_SOLO, &saves[i]);
+        printf("%d. %s  ", 2 + i, i ? "三关试炼" : "密码破译");
+        if (ok[i] == 1) {
+            Replay *r = &saves[i].round;
+            printf("%s  %s  已用 %d/%d  用时 %d 秒\n", r->stamp, difficulty_short_name(r->game.difficulty),
+                   r->game.attempts_used, r->game.max_attempts, r->result.seconds);
+        } else { puts(ok[i] ? "存档损坏或无法读取" : "暂无存档"); }
+    }
+    if (ok[0] != 1 && ok[1] != 1) { return; }
+    if (read_input_line("输入 2 或 3 取出存档继续，MENU 返回 > ", line, sizeof(line)) <= 0) { return; }
+    trim_inplace(line);
+    if (!parse_nonnegative_int(line, &choice) || choice < 2 || choice > 3 || ok[choice - 2] != 1) { return; }
+    if (!checkpoint_clear(p, choice == 2 ? PLAY_SOLO : PLAY_ROUTE)) { return; }
+    if (choice == 2) { play_solo(p, loaded, &saves[0]); }
+    else { play_challenge_mode(p, loaded, &saves[1]); }
+}
+
+static void plain_lesson(void)
+{
+    GameState game;
+    char line[LINE_LEN];
+    game_state_init(&game, DIFFICULTY_EASY);
+    strcpy(game.secret, "A3F");
+    print_title("新手教学 · 不计成绩");
+    while (game.attempts_used < 3) {
+        int step = game.attempts_used;
+        printf("第 %d/3 步  %s\n", step + 1, lesson_instruction(step));
+        if (step == 1) { puts("输入 HINT 揭示首位，消耗一次机会并扣 5 分。"); }
+        if (read_input_line("输入示例或 MENU 退出 > ", line, sizeof(line)) == 0) { return; }
+        trim_inplace(line);
+        if (string_equal_ignore_case(line, "MENU")) { return; }
+        if (!lesson_accepts(step, line)) { puts("按示例再试一次，不消耗机会。"); continue; }
+        if (step == 1) {
+            char shown;
+            reveal_next_hint(&game, NULL, &shown);
+            printf("提示揭示首位 %c，剩余 %d 次机会。\n", shown, game.max_attempts - game.attempts_used);
+        } else {
+            GuessFeedback feedback = game_submit_guess(&game, line);
+            printf("%s  %s\n", feedback.guess, feedback.marks);
+        }
+    }
+    puts(lesson_instruction(3));
+    puts("正式对局中，输入 2 可开始密码破译。");
+}
+
+static void plain_daily(Profile *p, int *loaded)
+{
+    int day = daily_today(), newly, found, practice;
+    Checkpoint save;
+    RoundResult result;
+    PlainRun run = { .owner = p };
+    if (!daily_valid(day)) { puts("无法读取本机日期。"); return; }
+    if (!ensure_profile_name(p, loaded)) { return; }
+    practice = day <= p->daily_date;
+    printf("每日挑战 %04d-%02d-%02d  连续完成 %d 天\n",
+           day / 10000, day / 100 % 100, day % 100, daily_streak(p, day));
+    if (day == p->daily_date) { printf("今日首次成绩 %d 分\n", p->daily_score); }
+    if (practice) { puts("练习局不改写成绩、统计或回放。"); }
+    else {
+        puts("当天首次完成计分，退出后可输入 D 继续。");
+        found = checkpoint_load(p, PLAY_DAILY, &save);
+        if (found < 0) { puts("每日进度损坏或无法读取，请检查存档。"); return; }
+        if (found && save.round.number == day) { run.resume = &save; }
+    }
+    result = play_expert_round(p->name, "每日挑战", DIFFICULTY_EASY, PLAY_DAILY, day, NULL, run);
+    if (daily_finish(p, day, &result, &newly)) {
+        if (profile_save(p)) { checkpoint_clear(p, PLAY_DAILY); }
+        print_new_achievements(newly);
+        printf("今日首次成绩 %d 分  连续完成 %d 天\n", p->daily_score, p->daily_streak);
+    }
+}
+
+static void plain_sprint(Profile *p, int *loaded)
+{
+    Sprint sprint = { 0 };
+    if (!ensure_profile_name(p, loaded)) { return; }
+    puts("限时连胜 · 60 秒内连续破译。第二连胜起每局多加 10 分，最多加 50 分，失败清零连胜。");
+    if (!wait_for_continue("回车开始倒计时，MENU 返回 > ")) { return; }
+    sprint.deadline = sprint_clock() + SPRINT_SECONDS * 1000u;
+    while (sprint_remaining(&sprint, sprint_clock())) {
+        int bonus;
+        RoundResult result = play_expert_round(p->name, "限时连胜", DIFFICULTY_EASY, PLAY_SPRINT,
+                                 sprint.rounds + 1, NULL, (PlainRun){ .owner = p, .sprint = &sprint });
+        if (result.abandoned) { break; }
+        bonus = sprint_round(&sprint, &result);
+        update_local_profile(p, loaded, &result, 0);
+        printf("连胜 %d 局  奖励 +%d  累计 %d 分\n", sprint.chain, bonus, sprint.score);
+    }
+    if (!sprint_remaining(&sprint, sprint_clock())) { puts("时间到！"); }
+    print_title("限时结算");
+    printf("破译 %d/%d 局  最长连胜 %d 局  奖励 %d 分  总分 %d\n",
+           sprint.wins, sprint.rounds, sprint.longest, sprint.bonus, sprint.score);
+    if (sprint_finish(p, &sprint)) { puts("已进入限时榜。"); }
+}
+
 static void print_main_menu(const Profile *profile)
 {
     printf("\n  HEX GUESS - C 语言猜数字游戏（全功能版）\n");
@@ -1960,6 +2216,7 @@ static void print_main_menu(const Profile *profile)
     printf("  7. 帮助与完整规则\n");
     printf("  8. 个人统计与成就\n");
     printf("  9. 基础十六进制模式（独立完成的基础版）\n");
+    puts("  D. 每日挑战   T. 限时连胜   L. 新手教学   C. 续玩   P. 切换玩家");
     printf("  0. 退出游戏\n");
     print_rule_line();
     printf("  COMMANDS: HELP / TABLE / STATUS / MENU\n");
@@ -2041,19 +2298,20 @@ int main(int argc, char *argv[])
         return run_selftest();
     }
 
-    profile_loaded = profile_load(&profile);
+    profile_loaded = profile_read(&profile, 1);
     if (!plain && tui_run(&profile, &profile_loaded, tui_options)) { return 0; }
 #ifdef _WIN32
     plain_console_utf8();
 #endif
 
+    plain_prepare_input();
     for (;;) {
         char upper[LINE_LEN];
         int status;
         int choice = -1;
 
         print_main_menu(&profile);
-        status = read_input_line("请选择功能 (0-9 / S / R): ", line, sizeof(line));
+        status = read_input_line("请选择功能 (0-9 / S R D T L C P): ", line, sizeof(line));
         if (status == 0) {
             printf("\n输入结束，退出游戏。\n");
             break;
@@ -2085,6 +2343,11 @@ int main(int argc, char *argv[])
             print_profile_screen(&profile);
             continue;
         }
+        if (!strcmp(upper, "L") || !strcmp(upper, "LEARN")) { plain_lesson(); continue; }
+        if (!strcmp(upper, "D") || !strcmp(upper, "DAILY")) { plain_daily(&profile, &profile_loaded); continue; }
+        if (!strcmp(upper, "T") || !strcmp(upper, "TIME")) { plain_sprint(&profile, &profile_loaded); continue; }
+        if (!strcmp(upper, "C") || !strcmp(upper, "CONTINUE")) { plain_resume(&profile, &profile_loaded); continue; }
+        if (!strcmp(upper, "P") || !strcmp(upper, "PLAYER")) { plain_players(&profile, &profile_loaded); continue; }
         if (!strcmp(upper, "R") || !strcmp(upper, "REPLAY")) {
             replay_show();
             continue;
@@ -2094,7 +2357,7 @@ int main(int argc, char *argv[])
             continue;
         }
         if (!parse_menu_choice(line, &choice)) {
-            printf("无效菜单项，请输入 0-9 的编号或 S / R / HELP / TABLE / STATUS / MENU。\n");
+            printf("无效菜单项，请输入 0-9 的编号或 S / R / D / T / L / C / P / HELP / TABLE / STATUS / MENU。\n");
             continue;
         }
 
@@ -2111,30 +2374,9 @@ int main(int argc, char *argv[])
             discard_rest_of_line();
             print_footer("CLASSIC ROUND CLOSED  /  按任意菜单编号继续");
         } else if (choice == 2) {
-            Difficulty difficulty;
-            RoundResult result;
-            if (!prompt_difficulty(&difficulty)) {
-                continue;
-            }
-            if (!ensure_profile_name(&profile, &profile_loaded)) {
-                continue;
-            }
-            for (;;) {
-                result = play_expert_round(profile.name,
-                                           "三位十六进制密码 - 全功能模式",
-                                           difficulty, PLAY_SOLO, 1, NULL);
-                if (result.restart_requested) {
-                    continue;
-                }
-                if (!result.abandoned) {
-                    update_local_profile(&profile, &profile_loaded, &result, 0);
-                    leaderboard_add_round(profile.name, &result,
-                                          difficulty_name(difficulty));
-                }
-                break;
-            }
+            play_solo(&profile, &profile_loaded, NULL);
         } else if (choice == 3) {
-            play_challenge_mode(&profile, &profile_loaded);
+            play_challenge_mode(&profile, &profile_loaded, NULL);
         } else if (choice == 4) {
             play_duel_mode(&profile, &profile_loaded, 0);
         } else if (choice == 5) {
