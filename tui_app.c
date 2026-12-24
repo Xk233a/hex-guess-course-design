@@ -563,6 +563,7 @@ static void update_round_result(TuiApp *a)
         if (saved.result.won) {
             snprintf(a->signal, sizeof(a->signal), "破译 +%d  连胜 +%d  继续！", saved.result.score, bonus);
             a->signal_color = TC_MINT;
+            a->impact_at = a->now;
         } else {
             snprintf(a->signal, sizeof(a->signal), "上题 %s · 连胜中断，再试一题", saved.game.secret);
             a->signal_color = TC_DANGER;

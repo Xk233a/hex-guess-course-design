@@ -356,6 +356,37 @@ def test_profiles(directory):
     print("PASS 档案选择、主题隔离、存档覆盖取消及跨进程恢复输入框")
 
 
+def test_companion_and_fireworks(directory):
+    with game(directory, 96, 33, motion=True) as t:
+        t.go("21Ash\r", "暂无猜测记录", "等你出招")
+        frame = t.text().splitlines()
+        assert next(i for i, line in enumerate(frame) if "暂无猜测记录" in line) < next(
+            i for i, line in enumerate(frame) if "搭档" in line)
+        t.go("ABC\r", "再想一想", "01   ABC")
+        t.go("125\r", "找到线索", "02   125")
+        t.go("1F2\r", "破译成功", "再来一局")
+        east = west = False
+        deadline = time.monotonic() + 1.5
+        while time.monotonic() < deadline and not (east and west):
+            frame = t.text()
+            lines = frame.splitlines()
+            west |= any("✧" in line[:36] for line in lines)
+            east |= any("✧" in line[-36:] for line in lines)
+            time.sleep(0.04)
+        assert east and west, f"烟花应覆盖结算画面两侧\n{frame}"
+        t.expect("正确答案  1F2", "再来一局")
+        t.expect("破译成功", absent=("✧", "✶"))
+        t.go("\x1b", "榜单与回放")
+    with tempfile.TemporaryDirectory() as quiet:
+        with game(Path(quiet), 88, 27) as t:
+            t.go("21Ash\r125\r", "找到线索")
+            t.go("1F2\r", "破译成功", "正确答案  1F2", absent=("✧", "✶"))
+            time.sleep(0.6)
+            assert "✧" not in t.text() and "✶" not in t.text()
+            t.go("\x1b", "榜单与回放")
+    print("PASS 搭档位于猜测记录下方、表情随反馈切换、胜利烟花与精简动效")
+
+
 if __name__ == "__main__":
     if not hasattr(kernel, "CreatePseudoConsole"):
         raise SystemExit("当前 Windows 未提供 ConPTY。")
@@ -363,7 +394,7 @@ if __name__ == "__main__":
         raise SystemExit("请先运行 build.ps1。")
     with tempfile.TemporaryDirectory() as tmp:
         test_replay_controls(Path(tmp))
-    for check_case in (test_challenges, test_profiles):
+    for check_case in (test_challenges, test_profiles, test_companion_and_fireworks):
         with tempfile.TemporaryDirectory() as tmp:
             check_case(Path(tmp))
     for w, h, motion in [(40, 16, False), (88, 27, True)]:

@@ -218,31 +218,41 @@ static void arena_tools(const TuiApp *a, Layout l, int classic)
 static void companion(const TuiApp *a, TcRect r, int classic)
 {
     enum CharacterMood mood = HEROINE_IDLE;
-    const char *tag = "一起推理";
+    const char *tag = "等你出招";
     int left = classic ? (a->mode == MODE_DECIMAL ? 8 : 8 - a->classic.used) :
                a->game.max_attempts - a->game.attempts_used;
-    int recent = a->impact_at && a->now - a->impact_at < 1700;
-    int solved = a->reached_end && a->round_won;
-    if (solved || (classic && a->classic.won) ||
-        (a->mode == MODE_SPRINT && !a->game.attempts_used && a->sprint.chain)) {
+    int recent = a->impact_at && a->now - a->impact_at < 1800;
+    int solved = (a->reached_end && a->round_won) || (classic && a->classic.won);
+    int streak = a->mode == MODE_SPRINT && recent && !a->game.attempts_used && a->sprint.chain;
+    int color = TC_LILAC;
+    if (solved || streak) {
         mood = HEROINE_WIN;
-        tag = "破译成功";
-    } else if (left <= 2 || (a->mode == MODE_SPRINT && sprint_remaining(&a->sprint, a->now) <= 10)) {
-        mood = HEROINE_WORRY;
-        tag = "最后冲刺";
-    } else if (recent && (classic || a->feedback_on)) {
-        if (!classic && !a->feedback.duplicate && a->feedback.exact) {
+        tag = "漂亮！";
+        color = TC_MINT;
+    } else if (recent && ((classic && a->classic.count) || a->feedback_on)) {
+        int has_clue = classic ? a->mode == MODE_DECIMAL || a->classic.exact > 0 :
+                       !a->feedback.duplicate && (a->feedback.exact || a->feedback.partial);
+        if (has_clue) {
             mood = HEROINE_GREET;
-            tag = "有进展";
+            tag = "找到线索";
+            color = TC_CYAN;
         } else {
             mood = HEROINE_MISS;
-            tag = "再试试";
+            tag = "再想一想";
         }
+    } else if (left <= 2 || (a->mode == MODE_SPRINT && sprint_remaining(&a->sprint, a->now) <= 10)) {
+        mood = HEROINE_WORRY;
+        tag = "稳住节奏";
     }
-    art_heroine((TcRect){ r.x, r.y, r.w, r.h - 2 }, TC_BLACK, mood, a->now,
-                a->reduced || !a->settings.flash);
-    tc_center((TcRect){ r.x, r.y + r.h - 1, r.w, 1 }, mood == HEROINE_WORRY ? TC_DANGER : TC_LILAC,
-              TC_BLACK, tag);
+    int label_width = 10;
+    int figure = ui_min(r.w - label_width - 2, r.h * 2);
+    int x = r.x + (r.w - figure - label_width - 2) / 2;
+    int label_x = x + figure + 2;
+    int cy = r.y + r.h / 2;
+    tc_fill(r, ' ', TC_COAL, TC_COAL);
+    art_companion((TcRect){ x, r.y, figure, r.h }, TC_COAL, mood);
+    tc_center((TcRect){ label_x, cy - 1, label_width, 1 }, TC_MUTED, TC_COAL, "搭档");
+    tc_center((TcRect){ label_x, cy, label_width, 1 }, color, TC_COAL, tag);
 }
 
 static void compact_exclusions(const TuiApp *a, TcRect r)
@@ -308,8 +318,7 @@ void ui_arena(const TuiApp *a, Layout l)
     resource_bar(a, (TcRect){ b.x, b.y + 1, b.w, 1 }, classic);
 
     if (wide) {
-        int left;
-        left = ui_min(b.w - 30, (b.w - 2) * 58 / 100);
+        int left = ui_min(b.w - 34, (b.w - 2) * 58 / 100);
         int py = b.y + 3, ph = end - py - 1;
         int action_y = py + ph - 2;
         int slot_h = ph >= 14 ? 5 : 3;
@@ -319,7 +328,9 @@ void ui_arena(const TuiApp *a, Layout l)
         TcRect pit = { b.x, py, left, ph };
         TcRect log = { b.x + left + 2, py, b.w - left - 2, ph };
         int pulse = a->impact_at && !a->reduced && a->settings.flash && a->now - a->impact_at < 475;
-        int history_cap = ui_max(1, ui_min(HISTORY_MAX, ph - (classic ? 10 : 12)));
+        int log_top = classic ? 1 : 2;
+        int actor_h = ui_min(19, ui_max(8, ph - log_top - (classic ? 0 : 1) - 6));
+        int history_cap = ui_max(1, ui_min(HISTORY_MAX, ph - log_top - (classic ? 0 : 1) - actor_h));
         int history_count = classic ? a->classic.count : a->game.history_count;
         int history_offset = ui_max(0, history_count - history_cap);
         ui_panel(pit, " 录入面板 ", pulse ? a->signal_color : TC_EDGE);
@@ -346,9 +357,9 @@ void ui_arena(const TuiApp *a, Layout l)
             tc_text(log.x + 2, log.y + 1, log.w - 4, TC_MUTED, TC_PANEL,
                     log.w >= 32 ? "次数  猜测   每位反馈     正/错" : "次数  猜测   每位反馈");
         }
-        ui_history(a, (TcRect){ log.x + 2, log.y + (classic ? 1 : 2), log.w - 4, history_cap }, history_offset, classic);
-        if (!classic) { compact_exclusions(a, (TcRect){ log.x + 2, log.y + ph - 10, log.w - 4, 1 }); }
-        companion(a, (TcRect){ log.x + 2, log.y + ph - 9, log.w - 4, 9 }, classic);
+        ui_history(a, (TcRect){ log.x + 2, log.y + log_top, log.w - 4, history_cap }, history_offset, classic);
+        if (!classic) { compact_exclusions(a, (TcRect){ log.x + 2, log.y + ph - actor_h - 1, log.w - 4, 1 }); }
+        companion(a, (TcRect){ log.x + 2, log.y + ph - actor_h, log.w - 4, actor_h }, classic);
     } else {
         int slot_y = b.y + 2;
         int slot_h = b.h >= 15 ? 5 : 3;
@@ -365,9 +376,11 @@ void ui_arena(const TuiApp *a, Layout l)
         } else { keypad((TcRect){ b.x, kp_y, b.w, 2 }, classic && decimal); }
         ui_buttons((TcRect){ b.x, action_y, b.w, 1 }, actions, a->command_open ? commands : labels, 3, 2);
         if (log_y < end) {
-            int cap = ui_min(HISTORY_MAX, end - log_y);
+            int actor_h = end - log_y >= 11 ? ui_min(19, end - log_y - 3) : 0;
+            int cap = ui_min(HISTORY_MAX, end - log_y - actor_h);
             int offset = ui_max(0, (classic ? a->classic.count : a->game.history_count) - cap);
             ui_history(a, (TcRect){ b.x, log_y, b.w, cap }, offset, classic);
+            if (actor_h) { companion(a, (TcRect){ b.x, end - actor_h, b.w, actor_h }, classic); }
         } else if (action_y + 1 < end && !classic) {
             tc_text(b.x, action_y + 1, b.w, TC_MUTED, TC_BLACK, "+ 正确   o 错位   - 排除");
         }
@@ -453,14 +466,12 @@ void ui_result(const TuiApp *a, Layout l)
 
     ui_title(l, classic ? "0X" : lesson ? "L" : daily ? "D" : a->mode == MODE_SOLO ? "02" : "03",
              lesson ? "教学完成" : daily ? "每日挑战" : "回合结算", classic ? tui_mode_name(a->mode) : difficulty_name(a->difficulty));
-    if (!won || (!classic && a->new_record)) {
-        art_burst((TcRect){ b.x, y + 1, b.w, h - 2 }, x + middle_width / 2, y + 4, age, won, quiet);
-    }
     if (big && b.w >= 82) {
         int wings = (b.w - 52) / 2;
         art_lock((TcRect){ b.x, y + 4, wings, 6 }, won, won ? TC_CYAN : TC_MUTED, TC_BLACK);
-        art_heroine((TcRect){ b.x + b.w - wings, y + 3, wings, 9 }, TC_BLACK,
-                    won ? HEROINE_WIN : HEROINE_MISS, a->now, quiet);
+        int portrait_w = ui_max(16, wings);
+        art_companion((TcRect){ b.x + b.w - portrait_w, y + 3, portrait_w, ui_min(12, h - 8) }, TC_BLACK,
+                      won ? HEROINE_WIN : HEROINE_MISS);
     }
     TcRect hero = { x, y + (big ? 2 : 1), middle_width, 1 };
     tc_center(hero, won ? TC_LILAC : TC_DANGER, TC_BLACK, won ? "✦  破译成功  ✦" : "◇  机会耗尽  ◇");

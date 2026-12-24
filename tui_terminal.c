@@ -109,6 +109,11 @@ static void init_palette(void)
     ramp(TC_SKY, TC_SKY+11, 0x66d9f8, 0x7d83ed, 3);
     ramp(TC_SKY+12, TC_SKY+23, 0x7973dc, 0x151638, 5);
     ramp(TC_FOCUS, TC_FOCUS+15, 0x205280, 0x3d2b72, 1);
+    ramp(TC_FIREWORK,    TC_FIREWORK+3,  0x79502e, 0xffe09a, 14);
+    ramp(TC_FIREWORK+4,  TC_FIREWORK+7,  0x514288, 0xe3bdff, 13);
+    ramp(TC_FIREWORK+8,  TC_FIREWORK+11, 0x255c8d, 0xb3f8ff, 11);
+    ramp(TC_FIREWORK+12, TC_FIREWORK+15, 0x265c55, 0xadffdf, 10);
+    ramp(TC_FIREWORK+16, TC_FIREWORK+19, 0x713c62, 0xffaccf, 12);
 }
 
 int tc_gradient(int column, int width)

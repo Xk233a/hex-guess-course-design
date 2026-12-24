@@ -267,6 +267,13 @@ void tui_draw(const TuiApp *a)
         opening(a, l);
         return;
     }
+    if (!a->reduced && a->settings.flash &&
+        ((a->view == V_ROUND && a->result.won) ||
+         (a->view == V_CLASSIC_END && a->classic.won) ||
+         (a->view == V_DUEL_END && a->match.last_winner) ||
+         (a->view == V_SPRINT_END && a->sprint.wins))) {
+        art_fireworks((TcRect){ 0, 0, l.width, l.height }, a->now - a->opened_at);
+    }
     header(a, l);
     switch (a->view) {
         case V_HOME: home(a, l); break;

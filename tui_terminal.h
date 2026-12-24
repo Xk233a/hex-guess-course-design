@@ -11,7 +11,7 @@ enum TcColor {
     TC_GLOW0, TC_GLOW1, TC_GLOW2, TC_GLOW3, TC_GLOW4, TC_GLOW5, TC_GLOW6,
     TC_PORTRAIT, TC_GRADIENT = TC_PORTRAIT + 29,
     TC_SKY = TC_GRADIENT + 32, TC_FOCUS = TC_SKY + 24,
-    TC_COLORS = TC_FOCUS + 16
+    TC_FIREWORK = TC_FOCUS + 16, TC_COLORS = TC_FIREWORK + 20
 };
 
 typedef struct { int x, y, w, h; } TcRect;

@@ -22,23 +22,61 @@ int art_pulse(int phase)
     return TC_GLOW0 + (v > 6 ? 13 - v : v);
 }
 
-void art_burst(TcRect a, int cx, int cy, uint64_t age, int success, int reduced)
+static void spark(TcRect a, double x, double y, unsigned glyph, int color)
 {
+    if (x >= 0 && x < a.w && y >= 0 && y < a.h) {
+        tc_pixel(a.x + (int)x, a.y + (int)y, glyph, color, TC_KEEP_BG);
+    }
+}
+
+void art_fireworks(TcRect a, uint64_t age)
+{
+    /* Launch time, origin, burst position, ascent duration and palette. */
+    static const struct { unsigned start; int origin, x, y, ascent, color; } shells[] = {
+        { 0,    27, 19, 28, 380, 0 }, { 105,  67, 77, 35, 430, 2 },
+        { 340,  48, 47, 19, 380, 1 }, { 620,  87, 88, 56, 330, 4 },
+        { 735,  16, 10, 66, 370, 3 }, { 1000, 60, 63, 25, 430, 0 },
+        { 1190, 37, 34, 57, 380, 2 },
+    };
+    double scale = min_int(a.w, a.h * 2);
     int i;
-    float seconds;
-    int count = success ? 54 : 25;
-    if (reduced || age > (uint64_t)(success ? 2100 : 950)) { return; }
-    seconds = (float)age / 1000.0f;
-    for (i = 0; i < count; i++) {
-        uint32_t h = scatter((uint32_t)i + (success ? 8111u : 2711u));
-        float speed = 0.6f + (h & 255) / 255.0f;
-        double theta = (double)(h >> 16) * (6.28318530718 / 65536.0);
-        int x = cx + (int)(cos(theta) * a.w * 0.50f * speed * seconds);
-        int y = cy + (int)(sin(theta) * a.h * 0.45f * speed * seconds + 1.5f * seconds * seconds);
-        int shade = TC_GLOW4 + (int)((h >> 10) % 3) - (int)(seconds * 2.0f);
-        unsigned glyph = (h & 8) ? 0x2726 : (h & 16) ? 0x00b7 : '+';
-        if (x >= a.x && x < a.x + a.w && y >= a.y && y < a.y + a.h) {
-            tc_pixel(x, y, glyph, success ? max_int(TC_GLOW1, shade) : TC_GLOW3, TC_BLACK);
+    if (age >= 3350) { return; }
+    for (i = 0; i < (int)(sizeof(shells) / sizeof(shells[0])); ++i) {
+        double x, y, t;
+        int j, color;
+        if (age < shells[i].start) { continue; }
+        x = a.w * shells[i].x / 100.0;
+        y = a.h * shells[i].y / 100.0;
+        t = ((double)(age - shells[i].start) - shells[i].ascent) / 1000.0;
+        color = TC_FIREWORK + shells[i].color * 4;
+        if (t < 0) {
+            for (j = 3; j >= 0; --j) {
+                double p = 1 + (t * 1000 - j * 32) / shells[i].ascent;
+                double from = a.w * shells[i].origin / 100.0;
+                if (p < 0) { continue; }
+                spark(a, from + (x - from) * p, y + (a.h - 1 - y) * (1 - p) * (1 - p),
+                      j == 0 ? 0x2736 : j == 1 ? 0x2022 : 0x00b7, color + 3 - j);
+            }
+            continue;
+        }
+        if (t >= 1.75) { continue; }
+        if (t < 0.12) { spark(a, x, y, 0x2736, TC_WHITE); }
+        for (j = 0; j < 42; ++j) {
+            uint32_t h = scatter((uint32_t)(i * 311 + j * 89 + 7159));
+            double angle = (j + (h & 15) / 32.0) * (6.28318530718 / 42);
+            double speed = j % 5 == 0 ? 0.52 : 0.73 + ((h >> 9) & 31) / 95.0;
+            double life = 0.90 + ((h >> 16) & 63) / 77.0;
+            int tail;
+            if (t > life) { continue; }
+            for (tail = 2; tail >= 0; --tail) {
+                double p = t - tail * 0.066;
+                double distance;
+                int shade = min_int(3, max_int(0, (int)(5 * (1 - t / life)) - tail));
+                if (p <= 0 || (tail && (shade == 0 || j % 3 == 0))) { continue; }
+                distance = scale * 0.38 * speed * p / (1 + 1.25 * p);
+                spark(a, x + cos(angle) * distance, y + sin(angle) * distance * 0.51 + scale * 0.036 * p * p,
+                      tail || shade < 2 ? 0x00b7 : (h & 32) ? 0x2727 : 0x2022, color + shade);
+            }
         }
     }
 }
@@ -85,6 +123,37 @@ int art_wordmark(TcRect a, uint64_t now, int reduced)
 }
 
 #include "assets/portrait.h"
+#include "assets/companion.h"
+
+static int portrait_color(char index, int bg)
+{
+    return index == '.' ? bg : TC_PORTRAIT + (index >= 'a' ? index - 'a' + 26 : index - 'A');
+}
+
+void art_companion(TcRect a, int background, enum CharacterMood mood)
+{
+    int i, x, y, n;
+    int frame = mood == HEROINE_WIN ? 3 : mood == HEROINE_GREET ? 1 :
+                (mood == HEROINE_WORRY || mood == HEROINE_MISS) ? 2 : 0;
+    const char *const *rows;
+    for (i = (int)(sizeof(companion_frames) / sizeof(companion_frames[0])) - 1; i >= 0; --i) {
+        n = companion_frames[i].size;
+        if (n <= a.w && n / 2 <= a.h) { break; }
+    }
+    if (i < 0) { return; }
+    rows = companion_frames[i].frames[frame];
+    a.x += (a.w - n) / 2;
+    a.y += (a.h - n / 2) / 2;
+    for (y = 0; y < n; y += 2) {
+        for (x = 0; x < n; ++x) {
+            int top = portrait_color(rows[y][x], background);
+            int bottom = portrait_color(rows[y + 1][x], background);
+            if (top != background || bottom != background) {
+                tc_pixel(a.x + x, a.y + y / 2, top == bottom ? 0x2588 : 0x2580, top, bottom);
+            }
+        }
+    }
+}
 
 static int portrait_pixel(const Portrait *p, int x, int y, int blink, int bg)
 {
@@ -100,8 +169,7 @@ static int portrait_pixel(const Portrait *p, int x, int y, int blink, int bg)
         return TC_PORTRAIT + (dy > 0 ? 19 : 20);
     }
     index = p->rows[y][x];
-    if (index == '.') { return bg; }
-    return TC_PORTRAIT + (index >= 'a' ? index - 'a' + 26 : index - 'A');
+    return portrait_color(index, bg);
 }
 
 /* A striped twilight disc behind the cutout. Coordinates are half-cells. */

@@ -138,9 +138,6 @@ static void sprint_page(const TuiApp *a, Layout l, TcRect area)
         snprintf(text, sizeof(text), "个人最高 %d 分  /  最长连胜 %d 局", a->profile->sprint_best, a->profile->best_chain);
         tc_center(line_at(area, cy + 5), TC_LILAC, TC_BLACK, text);
     } else {
-        if (a->new_record) {
-            art_burst(area, area.x + area.w / 2, area.y + cy + 2, a->now - a->opened_at, 1, a->reduced || !a->settings.flash);
-        }
         snprintf(text, sizeof(text), "%s总分 %d", a->new_record ? "✦  个人新纪录   " : "", s->score);
         ui_tag(area.x, area.y + cy, area.w, text, TC_BRIGHT, TC_INDIGO);
         snprintf(text, sizeof(text), "破译 %d/%d 局    最长连胜 %d 局", s->wins, s->rounds, s->longest);
