@@ -245,6 +245,18 @@ static void companion(const TuiApp *a, TcRect r, int classic)
               TC_BLACK, tag);
 }
 
+static void compact_exclusions(const TuiApp *a, TcRect r)
+{
+    int i;
+    if (r.w < 22 || r.h < 1) { return; }
+    tc_text(r.x, r.y, 6, TC_MUTED, TC_PANEL, "可用");
+    for (i = 0; i < 16; ++i) {
+        int gone = a->game.excluded[i];
+        tc_pixel(r.x + 6 + i, r.y, gone ? 0x00b7 : (unsigned char)HEX_POOL[i],
+                 gone ? TC_MUTED : TC_CYAN, TC_PANEL);
+    }
+}
+
 void ui_arena(const TuiApp *a, Layout l)
 {
     int classic = a->view == V_CLASSIC;
@@ -296,12 +308,7 @@ void ui_arena(const TuiApp *a, Layout l)
     resource_bar(a, (TcRect){ b.x, b.y + 1, b.w, 1 }, classic);
 
     if (wide) {
-        int actor = b.w >= 82 ? ui_min(38, 14 + (b.w - 82) / 2) : 0;
         int left;
-        if (actor) {
-            companion(a, (TcRect){ b.x + b.w - actor, b.y + 3, actor, end - b.y - 4 }, classic);
-            b.w -= actor + 2;
-        }
         left = ui_min(b.w - 30, (b.w - 2) * 58 / 100);
         int py = b.y + 3, ph = end - py - 1;
         int action_y = py + ph - 2;
@@ -312,8 +319,7 @@ void ui_arena(const TuiApp *a, Layout l)
         TcRect pit = { b.x, py, left, ph };
         TcRect log = { b.x + left + 2, py, b.w - left - 2, ph };
         int pulse = a->impact_at && !a->reduced && a->settings.flash && a->now - a->impact_at < 475;
-        int footer_y = log.y + log.h - 2;
-        int history_cap = ui_max(1, ui_min(HISTORY_MAX, ph - (classic ? 3 : 7)));
+        int history_cap = ui_max(1, ui_min(HISTORY_MAX, ph - (classic ? 10 : 12)));
         int history_count = classic ? a->classic.count : a->game.history_count;
         int history_offset = ui_max(0, history_count - history_cap);
         ui_panel(pit, " 录入面板 ", pulse ? a->signal_color : TC_EDGE);
@@ -341,12 +347,8 @@ void ui_arena(const TuiApp *a, Layout l)
                     log.w >= 32 ? "次数  猜测   每位反馈     正/错" : "次数  猜测   每位反馈");
         }
         ui_history(a, (TcRect){ log.x + 2, log.y + (classic ? 1 : 2), log.w - 4, history_cap }, history_offset, classic);
-        if (!classic) {
-            int ey = footer_y - (log.w >= 36 ? 1 : 2);
-            tc_text(log.x + 2, ey - 1, log.w - 4, TC_MUTED, TC_PANEL, "候选字符 · 点表示已排除");
-            ui_exclusions(a, (TcRect){ log.x + 2, ey, log.w - 4, 2 }, TC_PANEL);
-            tc_text(log.x + 2, footer_y + 1, log.w - 4, TC_SOFT, TC_PANEL, "+ 正确   o 错位   - 排除");
-        }
+        if (!classic) { compact_exclusions(a, (TcRect){ log.x + 2, log.y + ph - 10, log.w - 4, 1 }); }
+        companion(a, (TcRect){ log.x + 2, log.y + ph - 9, log.w - 4, 9 }, classic);
     } else {
         int slot_y = b.y + 2;
         int slot_h = b.h >= 15 ? 5 : 3;

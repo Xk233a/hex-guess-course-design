@@ -86,32 +86,17 @@ int art_wordmark(TcRect a, uint64_t now, int reduced)
 
 #include "assets/portrait.h"
 
-static int portrait_pixel(const Portrait *p, int x, int y, int blink, enum CharacterMood mood, int bg)
+static int portrait_pixel(const Portrait *p, int x, int y, int blink, int bg)
 {
     int eye, radius = p->radius;
     char index;
     if (x < 0 || x >= p->w || y < 0 || y >= p->h) { return bg; }
-    if (mood == HEROINE_WIN || mood == HEROINE_MISS || mood == HEROINE_WORRY) {
-        int span = p->eyes[2] - p->eyes[0];
-        int mx = (p->eyes[0] + p->eyes[2]) / 2;
-        int my = (p->eyes[1] + p->eyes[3]) / 2 + max_int(2, span / 2);
-        int dx = abs(x - mx), dy = y - my, radius_mouth = max_int(1, span / 5);
-        /* Curved smile, downturned mouth and a cyan stress drop. */
-        if (dx <= radius_mouth && dy >= 0 && dy <= 1) {
-            int edge = dx == radius_mouth;
-            if (mood == HEROINE_WORRY && !dx) { return TC_PORTRAIT + 14; }
-            if (dy == (mood == HEROINE_WIN ? !edge : edge)) { return TC_PORTRAIT + 14; }
-            return TC_PORTRAIT + 20;
-        }
-        if (mood == HEROINE_WORRY && x == p->eyes[2] + radius + 1 &&
-            y >= p->eyes[3] && y <= p->eyes[3] + radius) { return TC_CYAN; }
-    }
     for (eye = 0; eye < 2; ++eye) {
         int dx = abs(x - p->eyes[eye * 2]);
         int dy = y - p->eyes[eye * 2 + 1];
         if (!(blink & (1 << eye)) || dx > radius ||
             dy < -radius - 1 || dy > radius) { continue; }
-        if (dy == (dx == radius ? (mood == HEROINE_MISS ? -1 : 1) : 0)) { return TC_PORTRAIT + 23; }
+        if (dy == (dx == radius ? 1 : 0)) { return TC_PORTRAIT + 23; }
         return TC_PORTRAIT + (dy > 0 ? 19 : 20);
     }
     index = p->rows[y][x];
@@ -141,14 +126,12 @@ void art_heroine(TcRect a, int background, enum CharacterMood mood, uint64_t now
     y0 = (a.h - p->h / 2) / 2;
     diameter = min_int(a.w - 2, p->h * 9 / 10);
     blink = !reduced && now % 4600 >= 4460 ? 3 : 0;
-    if (mood == HEROINE_GREET) { blink = 2; }
-    if (mood == HEROINE_WIN || mood == HEROINE_MISS) { blink = 3; }
     for (y = 0; y < a.h; ++y) {
         for (x = 0; x < a.w; ++x) {
             int row = (y - y0) * 2;
-            int top = portrait_pixel(p, x - x0, row, blink, mood,
+            int top = portrait_pixel(p, x - x0, row, blink,
                        moon(x - a.w / 2, row, diameter, background));
-            int bottom = portrait_pixel(p, x - x0, row + 1, blink, mood,
+            int bottom = portrait_pixel(p, x - x0, row + 1, blink,
                           moon(x - a.w / 2, row + 1, diameter, background));
             if (top != background || bottom != background) {
                 tc_pixel(a.x + x, a.y + y, top == bottom ? 0x2588 : 0x2580, top, bottom);
