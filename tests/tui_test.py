@@ -55,7 +55,7 @@ def check(ok):
         raise ct.WinError(ct.get_last_error())
 
 
-def start_game(stack, console, directory, motion):
+def start_game(stack, console, directory, motion, intro=False):
     init = api("InitializeProcThreadAttributeList", win.BOOL, PTR, DWORD, DWORD, PTR)
     update = api("UpdateProcThreadAttribute", win.BOOL, PTR, DWORD, SIZE, PTR, SIZE, PTR, PTR)
     create = api("CreateProcessW", win.BOOL, win.LPCWSTR, win.LPWSTR, PTR, PTR, win.BOOL,
@@ -72,6 +72,8 @@ def start_game(stack, console, directory, motion):
     startup.lpAttributeList = ct.addressof(attrs)
     startup.dwFlags = subprocess.STARTF_USESTDHANDLES  # 不继承测试进程的重定向流
     args = [str(EXE), "--mute", "--no-intro", "--seed", "29450"]
+    if intro:
+        args.remove("--no-intro")
     if not motion:
         args.append("--reduce-motion")
     command = ct.create_unicode_buffer(subprocess.list2cmdline(args))
@@ -85,7 +87,7 @@ def start_game(stack, console, directory, motion):
 
 
 @contextmanager
-def game(directory, width, height, motion=False, players=False):
+def game(directory, width, height, motion=False, players=False, intro=False):
     """把输入输出连接到独立控制台，所有句柄均在断言失败后释放。"""
     with ExitStack() as stack:
         reader, writer = os.pipe()
@@ -114,10 +116,12 @@ def game(directory, width, height, motion=False, players=False):
         thread.start()
         stack.callback(thread.join, 2)
         stack.callback(api("ClosePseudoConsole", None, HANDLE), console)
-        process = start_game(stack, console, directory, motion)
+        process = start_game(stack, console, directory, motion, intro)
         wait = api("WaitForSingleObject", DWORD, HANDLE, DWORD)
         try:
-            if players:
+            if intro:
+                screen.expect("ARCADE SYSTEM", "载入加密字符")
+            elif players:
                 screen.expect("切换玩家", "访客")
             else:
                 screen.expect("榜单与回放", "密码破译")
@@ -387,6 +391,17 @@ def test_companion_and_fireworks(directory):
     print("PASS 搭档位于猜测记录下方、表情随反馈切换、胜利烟花与精简动效")
 
 
+def test_startup(directory):
+    with game(directory, 88, 27, motion=True, intro=True) as t:
+        t.expect("ARCADE SYSTEM", "载入加密字符", absent=("榜单与回放",))
+        t.expect("PRESS ANY KEY", absent=("榜单与回放",))
+        t.go("", "榜单与回放")
+    with game(directory, 88, 27, motion=True, intro=True) as t:
+        t.expect("ARCADE SYSTEM", "载入加密字符", absent=("榜单与回放",))
+        t.expect("榜单与回放", "密码破译")
+    print("PASS 启动解码画面、任意键跳过和自动进入大厅")
+
+
 if __name__ == "__main__":
     if not hasattr(kernel, "CreatePseudoConsole"):
         raise SystemExit("当前 Windows 未提供 ConPTY。")
@@ -394,7 +409,7 @@ if __name__ == "__main__":
         raise SystemExit("请先运行 build.ps1。")
     with tempfile.TemporaryDirectory() as tmp:
         test_replay_controls(Path(tmp))
-    for check_case in (test_challenges, test_profiles, test_companion_and_fireworks):
+    for check_case in (test_challenges, test_profiles, test_companion_and_fireworks, test_startup):
         with tempfile.TemporaryDirectory() as tmp:
             check_case(Path(tmp))
     for w, h, motion in [(40, 16, False), (88, 27, True)]:

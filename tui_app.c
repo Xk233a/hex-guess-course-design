@@ -13,7 +13,7 @@
 #include "tui_terminal.h"
 #include "tui_views.h"
 
-#define INTRO_MS 1830u
+#define INTRO_MS 2880u
 #define END_BEAT 420u
 #define EXIT_MS 460u
 #define REPLAY_MS 1400u

@@ -164,7 +164,14 @@ static void opening(const TuiApp *a, Layout l)
     int x = l.body.x;
     int width = l.body.w;
     int meter_width = ui_min(58, width - 8);
-    int complete = ui_min(100, (int)(age * 100 / 1730));
+    int reduced = a->reduced || !a->settings.flash;
+    int complete = ui_min(100, (int)(age * 100 / 2780));
+    int cy = l.height / 2 + (l.height >= 26 ? 1 : 0);
+    int phase = reduced ? 3 : age < 430 ? 0 : age < 1020 ? 1 : age < 1710 ? 2 : 3;
+    int box = ui_min(width - 8, ui_min(48, l.height * 2 - 18));
+    int box_x = (l.width - box) / 2;
+    int box_y = cy - (l.height >= 26 ? 8 : 6);
+    int i;
     tc_target((TcRect){ 0, 0, l.width, l.height }, A_ADVANCE);
     if (a->view == V_EXIT) {
         tc_center((TcRect){ x, l.height / 2 - 1, width, 1 }, TC_LILAC, TC_BLACK, "◆  感谢游玩");
@@ -173,12 +180,70 @@ static void opening(const TuiApp *a, Layout l)
                  ui_max(0, 460 - (int)age), 460, TC_CYAN, TC_GLOW1, TC_BLACK);
         return;
     }
-    y += art_wordmark((TcRect){ x, y, width, l.height >= 22 ? 4 : 1 }, age, a->reduced || !a->settings.flash);
-    art_heroine((TcRect){ x, y, width, l.height - y - 4 },
-                TC_BLACK, HEROINE_SCAN, age, a->reduced || !a->settings.flash);
+    if (!reduced) {
+        int sweep = (int)((age / 24) % (uint64_t)(l.width + 28)) - 14;
+        int reveal = ui_min(l.width, (int)(age * (uint64_t)l.width / 920));
+        for (i = 0; i < l.width; ++i) {
+            int dist = i - sweep;
+            if (dist >= -2 && dist <= 2) {
+                tc_pixel(i, (int)((age / 46 + (uint64_t)i * 3) % (uint64_t)(l.height - 5)) + 2,
+                         dist ? 0x00b7 : 0x2588, dist ? TC_GLOW2 : TC_CYAN, TC_BLACK);
+            } else if (i < reveal && ((i * 17 + (int)(age / 13)) % 23) < 3) {
+                int py = 2 + (i * 7 + (int)(age / 31)) % (l.height - 6);
+                tc_pixel(i, py, 0x00b7, TC_GLOW0, TC_BLACK);
+            }
+        }
+        art_trace((TcRect){ x + 2, l.height - 11, width - 4, 5 }, age, 0);
+    }
+    if (l.height >= 16 && l.width >= 40) {
+        int frame = phase == 0 ? ui_min(100, (int)(age * 100 / 430)) :
+                    phase == 1 ? 100 : phase == 2 ? ui_min(100, (int)((age - 1020) * 100 / 690)) : 100;
+        int gap = box >= 36 ? 3 : 2;
+        int tile_w = (box - gap * 2 - 2) / 3;
+        int tile_h = l.height >= 26 ? 8 : 6;
+        const char *status = phase == 0 ? "载入加密字符..." : phase == 1 ? "正在解码..." :
+                             phase == 2 ? "身份验证完成" : "PRESS ANY KEY";
+        tc_center((TcRect){ x, cy - (l.height >= 26 ? 13 : 10), width, 1 },
+                  TC_CYAN, TC_BLACK, "ARCADE SYSTEM  /  STARTUP");
+        for (i = 0; i < 3; ++i) {
+            int tx = box_x + 1 + i * (tile_w + gap);
+            int digit_color = phase == 0 ? TC_GLOW2 : phase == 1 ? art_pulse((int)(age / 50) + i * 3) :
+                              phase == 2 && frame < 42 ? TC_GLOW3 : i == 1 ? TC_BRIGHT : TC_CYAN;
+            char digit = phase == 0 ? HEX_POOL[(age / 58 + (uint64_t)i * 5) % 16] :
+                         phase == 1 ? HEX_POOL[(age / (i + 2) + (uint64_t)i * 7) % 16] :
+                         phase == 2 && frame < 42 ? HEX_POOL[(age / 36 + (uint64_t)i * 4) % 16] :
+                         "1F2"[i];
+            tc_box((TcRect){ tx, box_y, tile_w, tile_h }, digit_color, TC_PANEL);
+            art_digit((TcRect){ tx + 1, box_y + 1, tile_w - 2, tile_h - 2 },
+                      digit, digit_color, TC_PANEL);
+        }
+        tc_line(box_x, box_y + tile_h + 1, box, 0x2500, TC_GLOW1, TC_BLACK);
+        for (i = 0; i < 4; ++i) {
+            int px = box_x + (int)((age / 8 + (uint64_t)i * 11) % (uint64_t)ui_max(1, box));
+            tc_pixel(px, box_y + tile_h + 1, 0x2588, art_pulse((int)(age / 40) + i * 2), TC_BLACK);
+        }
+        tc_center((TcRect){ x, cy, width, 1 }, phase == 3 ? TC_WHITE : TC_LILAC,
+                  TC_BLACK, status);
+        if (phase >= 2) {
+            int h = l.height >= 26 ? 8 : 5;
+            int w = ui_min(20, ui_min(width / 4, h * 2));
+            if (w >= 8) {
+                int progress = phase == 2 ? (int)((age - 1020) * 100 / 690) : 100;
+                if (progress < 32 && !reduced) { w = w * ui_max(32, progress) / 100; }
+                art_companion((TcRect){ l.width - l.body.x - w, cy - h / 2 - 1, w, h },
+                              TC_BLACK, phase == 3 ? HEROINE_IDLE : HEROINE_SCAN);
+            }
+        }
+    } else {
+        y += art_wordmark((TcRect){ x, y, width, 3 }, age, reduced);
+        tc_center((TcRect){ x, y + 1, width, 1 }, TC_LILAC, TC_BLACK, "正在启动 HEX GUESS");
+    }
+    y += art_wordmark((TcRect){ x, l.height - 7, width, 3 }, age, reduced);
     tc_meter((l.width - meter_width) / 2, l.height - 4, meter_width, complete, 100, TC_CYAN, TC_GLOW1, TC_BLACK);
+    tc_center((TcRect){ 0, l.height - 3, l.width, 1 }, TC_MUTED, TC_BLACK,
+              phase >= 3 ? "DECRYPT COMPLETE  ·  欢迎回来" : "正在建立安全连接");
     ui_button((TcRect){ (l.width - 22) / 2, l.height - 2, 22, 1 }, A_ADVANCE,
-              "PRESS ANY KEY", BUTTON_PLAIN);
+              phase >= 3 ? "PRESS ANY KEY" : "ESC  SKIP INTRO", BUTTON_PLAIN);
 }
 
 static const char *const menu_name[10] = {
