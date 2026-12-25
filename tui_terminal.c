@@ -32,31 +32,31 @@ typedef struct { unsigned char r, g, b; WORD native; } Color;
 static Color palette[TC_COLORS];
 static int current_theme;
 static const Color original[TC_COLORS] = {
-    {   8,  12,  30,  0 },
-    {  11,  18,  43,  0 },
-    {  16,  27,  54,  0 },
-    {  32,  53, 106,  1 },
-    {  70, 101, 151,  9 },
-    { 132, 158, 201,  7 },
-    { 178, 199, 237,  7 },
-    { 217, 233, 255, 15 },
-    { 245, 252, 255, 15 },
-    { 100, 230, 255, 11 },
-    { 160, 248, 255, 15 },
-    { 200, 177, 255, 13 },
-    { 167, 149, 255, 13 },
-    { 255, 137, 168, 12 },
-    {  64,  27,  53,  4 },
-    { 111, 244, 202, 10 },
-    {  18,  61,  68,  2 },
+    {  10,  13,  24,  0 },
+    {  17,  22,  38,  0 },
+    {  25,  32,  53,  0 },
+    {  46,  54,  94,  1 },
+    {  59,  71, 101,  8 },
+    { 148, 163, 193,  7 },
+    { 186, 198, 224,  7 },
+    { 225, 233, 251, 15 },
+    { 250, 252, 255, 15 },
+    { 131, 218, 255, 11 },
+    { 187, 241, 255, 15 },
+    { 192, 181, 255, 13 },
+    { 154, 143, 255, 13 },
+    { 255, 145, 172, 12 },
+    {  66,  29,  52,  4 },
+    { 104, 235, 195, 10 },
+    {  18,  64,  64,  2 },
     { 117, 145, 198,  3 },
-    {  20,  33,  66,  0 },
-    {  32,  55, 100,  1 },
-    {  55,  85, 145,  1 },
-    {  84, 123, 205,  9 },
-    { 111, 154, 255,  9 },
-    { 134, 202, 255, 11 },
-    { 183, 239, 255, 15 },
+    {  30,  38,  61,  0 },
+    {  43,  55,  83,  1 },
+    {  62,  83, 128,  1 },
+    {  98, 123, 199,  9 },
+    { 139, 166, 255,  9 },
+    { 157, 199, 255, 11 },
+    { 204, 238, 255, 15 },
 
     /* Portrait colors A-Z, a-c. */
     {  19,  22,  53,  0 },
@@ -104,11 +104,15 @@ static void ramp(int first, int last, unsigned from, unsigned to, WORD native)
 static void init_palette(void)
 {
     memcpy(palette, original, sizeof(palette));
-    ramp(TC_GRADIENT, TC_GRADIENT+15, 0x58f5ff, 0x849eff, 11);
-    ramp(TC_GRADIENT+16, TC_GRADIENT+31, 0x8d9aff, 0xf3a9ff, 13);
-    ramp(TC_SKY, TC_SKY+11, 0x66d9f8, 0x7d83ed, 3);
-    ramp(TC_SKY+12, TC_SKY+23, 0x7973dc, 0x151638, 5);
-    ramp(TC_FOCUS, TC_FOCUS+15, 0x205280, 0x3d2b72, 1);
+    palette[TC_RAISED] = (Color){ 37, 46, 73, 1 };
+    ramp(TC_GRADIENT, TC_GRADIENT+15, 0xb99bff, 0x859fff, 13);
+    ramp(TC_GRADIENT+16, TC_GRADIENT+31, 0x85a4ff, 0x71ecf2, 11);
+    ramp(TC_SKY, TC_SKY+7, 0x161b3e, 0x303779, 1);
+    ramp(TC_SKY+8, TC_SKY+17, 0x383e8b, 0x717ae2, 9);
+    ramp(TC_SKY+18, TC_SKY+23, 0x8887ed, 0xffbbd9, 13);
+    ramp(TC_CITY, TC_CITY+7, 0x111632, 0x6766af, 1);
+    ramp(TC_MOON, TC_MOON+7, 0xf0ffff, 0x84bbff, 11);
+    ramp(TC_FOCUS, TC_FOCUS+15, 0xb2a6ff, 0x82dbff, 11);
     ramp(TC_FIREWORK,    TC_FIREWORK+3,  0x79502e, 0xffe09a, 14);
     ramp(TC_FIREWORK+4,  TC_FIREWORK+7,  0x514288, 0xe3bdff, 13);
     ramp(TC_FIREWORK+8,  TC_FIREWORK+11, 0x255c8d, 0xb3f8ff, 11);
@@ -220,7 +224,7 @@ int tc_open(void)
     con.active = 1;
     if (con.vt) {
         /* Alternate buffer keeps animation and local duel screens out of scrollback. */
-        if (!control_sequence(L"\x1b[?1049h\x1b[?25l\x1b[?7l\x1b[0m\x1b[48;2;8;12;30m\x1b[2J\x1b[H")) {
+        if (!control_sequence(L"\x1b[?1049h\x1b[?25l\x1b[?7l\x1b[0m\x1b[48;2;10;13;24m\x1b[2J\x1b[H")) {
             tc_close();
             return 0;
         }
@@ -261,7 +265,7 @@ static void clear_viewport(void)
     if (con.vt) {
         control_sequence(current_theme == 2 ? L"\x1b[0m\x1b[48;2;0;0;0m\x1b[2J\x1b[H" :
                          current_theme == 1 ? L"\x1b[0m\x1b[48;2;4;20;22m\x1b[2J\x1b[H" :
-                                              L"\x1b[0m\x1b[48;2;8;12;30m\x1b[2J\x1b[H");
+                                              L"\x1b[0m\x1b[48;2;10;13;24m\x1b[2J\x1b[H");
     } else {
         int y;
         DWORD written;
@@ -293,8 +297,12 @@ void tc_theme(int theme)
         ramp(TC_GLOW0, TC_GLOW6, 0x0d3237, 0x84fede, 10);
         ramp(TC_GRADIENT, TC_GRADIENT+15, 0x62e8fb, 0x61ffc3, 11);
         ramp(TC_GRADIENT+16, TC_GRADIENT+31, 0x68ffbe, 0xffe887, 14);
-        ramp(TC_SKY, TC_SKY+23, 0x92ecca, 0x0a272c, 3);
-        ramp(TC_FOCUS, TC_FOCUS+15, 0x156353, 0x163f54, 3);
+        palette[TC_RAISED] = (Color){ 22, 61, 66, 3 };
+        ramp(TC_SKY, TC_SKY+17, 0x082334, 0x198f98, 3);
+        ramp(TC_SKY+18, TC_SKY+23, 0x35a8a2, 0xbaf7c9, 10);
+        ramp(TC_CITY, TC_CITY+7, 0x091d29, 0x13737d, 3);
+        ramp(TC_MOON, TC_MOON+7, 0xf0fff5, 0x7bedda, 11);
+        ramp(TC_FOCUS, TC_FOCUS+15, 0x82ecdb, 0xcaf4ae, 10);
     } else if (theme == 2) {
         for (i = 0; i < TC_COLORS; ++i) {
             Color c = palette[i];
@@ -312,6 +320,7 @@ void tc_clear_targets(void)
 {
     con.ntarget = 0;
     con.pressed = 0;
+    con.mouse_x = con.mouse_y = -1;
 }
 
 void tc_clear_private(void)
@@ -339,7 +348,7 @@ int tc_begin(int focus)
     if (memcmp(&info.srWindow, &con.window, sizeof(con.window))) {
         con.window = info.srWindow;
         clear_viewport();
-        con.pressed = 0;
+        tc_clear_targets();
     }
     con.w = min_int(w, MAX_W);
     con.h = min_int(h, MAX_H);
@@ -421,6 +430,15 @@ void tc_pixel(int x, int y, unsigned glyph, int foreground, int background)
     }
 }
 
+static int surface_tint(int color, int shade)
+{
+    if (color == TC_BLACK) { return shade; }
+    if (color == TC_COAL) { return shade + 1; }
+    if (color == TC_PANEL) { return shade + 2; }
+    if (color == TC_RAISED) { return shade + 3; }
+    return color;
+}
+
 /* Tint only dark surfaces. Keep both cells of a wide glyph together and
    preserve the two independent colors of half-block portrait pixels. */
 void tc_light(int x, int y, unsigned accent, int foreground, int shade)
@@ -428,15 +446,18 @@ void tc_light(int x, int y, unsigned accent, int foreground, int shade)
     Cell *cell;
     if (x < 0 || y < 0 || x >= con.w || y >= con.h) { return; }
     cell = &con.frame[y][x];
-    if (!cell->width || cell->bg > TC_PANEL ||
+    if (!cell->width || surface_tint(cell->bg, shade) == cell->bg ||
         (cell->fg >= TC_PORTRAIT && cell->fg < TC_GRADIENT)) { return; }
     /* Only decorate blank margins, never the spaces within a text label. */
     if (cell->code == ' ' && cell->fg == TC_BLACK && cell->bg == TC_BLACK && accent) {
         cell->code = accent;
         cell->fg = (unsigned char)foreground;
     }
-    /* Retain the separation between the keypad, panels and empty space. */
-    cell->bg = (unsigned char)(shade + (cell->bg == TC_PANEL ? 2 : cell->bg == TC_COAL ? 1 : 0));
+    /* The top and bottom of padded buttons paint their face with foreground ink. */
+    if (cell->code == 0x2580 || cell->code == 0x2584) {
+        cell->fg = (unsigned char)surface_tint(cell->fg, shade);
+    }
+    cell->bg = (unsigned char)surface_tint(cell->bg, shade);
     if (cell->width == 2) { cell[1].bg = cell->bg; }
 }
 
@@ -499,23 +520,6 @@ void tc_center(TcRect row, int foreground, int background, const char *text)
     int offset = max_int(0, (row.w - tc_text_width(text)) / 2);
     tc_text(row.x + offset, row.y + max_int(0, (row.h - 1) / 2), row.w - offset,
             foreground, background, text);
-}
-
-void tc_box(TcRect box, int edge, int background)
-{
-    int y;
-    if (box.w < 2 || box.h < 2) { return; }
-    tc_fill(box, ' ', background, background);
-    tc_line(box.x + 1, box.y, box.w - 2, 0x2500, edge, background);
-    tc_line(box.x + 1, box.y + box.h - 1, box.w - 2, 0x2500, edge, background);
-    for (y = box.y + 1; y < box.y + box.h - 1; y++) {
-        tc_pixel(box.x, y, 0x2502, edge, background);
-        tc_pixel(box.x + box.w - 1, y, 0x2502, edge, background);
-    }
-    tc_pixel(box.x, box.y, 0x256d, edge, background);
-    tc_pixel(box.x + box.w - 1, box.y, 0x256e, edge, background);
-    tc_pixel(box.x, box.y + box.h - 1, 0x2570, edge, background);
-    tc_pixel(box.x + box.w - 1, box.y + box.h - 1, 0x256f, edge, background);
 }
 
 void tc_meter(int x, int y, int width, int value, int maximum, int lit, int dim, int background)
@@ -727,6 +731,8 @@ TcEvent tc_wait(unsigned milliseconds)
         if (!received) { return event; }
         if (input.EventType == KEY_EVENT && input.Event.KeyEvent.bKeyDown) {
             KEY_EVENT_RECORD key = input.Event.KeyEvent;
+            /* An idle pointer must not override the item described by keyboard focus. */
+            if (!con.mouse_down) { con.mouse_x = con.mouse_y = -1; }
             event.kind = TC_KEY;
             event.key = key.wVirtualKeyCode;
             event.character = key.uChar.UnicodeChar;

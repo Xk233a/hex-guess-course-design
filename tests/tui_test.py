@@ -145,9 +145,18 @@ class Terminal:
 
     def resize(self, width, height):
         resize = api("ResizePseudoConsole", ct.c_long, HANDLE, Coord)
+        if (self.width, self.height) == (width, height):
+            return
+        before = len(self.chunks)
         result = resize(self.console, Coord(width, height))
         assert result == 0, f"ResizePseudoConsole failed: {result:#x}"
         self.width, self.height = width, height
+        # 调整尺寸是异步的，不能按新宽度解析上一次绘制的同名菜单。
+        deadline = time.monotonic() + 5
+        while b"\x1b[2J" not in b"".join(self.chunks[before:]):
+            if time.monotonic() >= deadline:
+                raise AssertionError(f"调整到 {width}×{height} 后未重绘")
+            time.sleep(0.01)
 
     def send(self, keys):
         data = keys.encode("utf-8")
@@ -356,7 +365,7 @@ def test_profiles(directory):
     settings = "\x1b[21~"
     with game(directory, 40, 16) as t:
         t.go("p2Ana\r", "榜单与回放", "Ana")
-        t.go(settings + "tf", "青绿", "闪烁 关")
+        t.go(settings + "tf", "◆ 青绿", "闪烁 关")
         t.go("\x1b", "榜单与回放")
         t.go("21\r125\r1F\x1b[17~", "进度已保存")  # F6
         path = directory / "player2-save-solo.txt"
@@ -367,13 +376,13 @@ def test_profiles(directory):
         t.go("\x1b", "保存退出")
         t.go("\x1b[C\r", "榜单与回放")
         t.go("pg", "访客模式")
-        t.go(settings, "蓝紫", "闪烁 开")
-        t.go("tt", "黑白")
+        t.go(settings, "◆ 蓝紫", "闪烁 开")
+        t.go("tt", "◆ 黑白")
         t.go("\x1b", "榜单与回放")
         assert path.read_bytes() == before
     with game(directory, 40, 16, players=True) as t:
         t.go("2", "榜单与回放", "Ana")
-        t.go(settings, "青绿", "闪烁 关")
+        t.go(settings, "◆ 青绿", "闪烁 关")
         t.go("\x1b", "榜单与回放")
         t.go("c", "存档续玩", "机会 7/8")
         t.go("2", "已恢复存档", "机会 7/8", "找到线索", absent=("▐",))
@@ -505,7 +514,149 @@ def test_companion_and_fireworks(directory):
     print("PASS 搭档位于猜测记录下方、表情随反馈切换、胜利烟花与精简动效")
 
 
+def locate(t, label):
+    """返回实际控制台的零基列和行，中文后的空延续格也占一列。"""
+    for y, row in enumerate(t.frame()):
+        line = "".join(row)
+        if label in line:
+            start = line.index(label)
+            return [x for x, c in enumerate(row) if c][start], y
+    raise AssertionError(f"找不到 {label}\n{t.text()}")
+
+
+def click_label(t, label, *words):
+    x, y = locate(t, label)
+    t.click(x + 1, y + 1)
+    t.expect(*words)
+
+
+def test_modern_hall(directory):
+    names = ("退出", "经典猜数", "密码破译", "三关试炼", "双人对战",
+             "榜单与回放", "十六进制表", "玩法说明", "个人档案", "经典 HEX")
+    with game(directory, 40, 16) as t:
+        t.resize(38, 15)
+        t.expect("请扩大窗口至 40×16", absent=names)
+        t.send("2")  # 窗口过小时不得误选隐藏的菜单。
+        # ConPTY 异步转发输入，立即调整窗口会让按键在恢复后才送达。
+        time.sleep(0.2)
+        t.expect("请扩大窗口至 40×16", absent=("选择难度",))
+        for w, h in ((40, 16), (56, 23), (80, 24), (160, 56), (100, 36)):
+            if (t.width, t.height) != (w, h):
+                t.resize(w, h)
+            t.expect(*names, "F10 设置", "D 每日", "P 玩家" if w < 62 else "P 切换玩家")
+            positions = [locate(t, s) for s in names]
+            cells = t.frame(colors=True)
+            for i, (x, y) in enumerate(positions):
+                assert cells[y][x - 3][0] == str(i), (w, h, names[i], t.text())
+                if i % 5:
+                    assert x == positions[i - 1][0] and y > positions[i - 1][1]
+                if i >= 5:
+                    assert x > positions[i - 5][0] and y == positions[i - 5][1]
+            x, y = positions[2]
+            # 选中项有渐变底色，深色文字必须保持清晰。
+            _, fg, bg = cells[y][x]
+            assert fg and bg and sum(bg) > sum(fg) + 300 and bg != cells[y][x + 6][2]
+            if w >= 80:
+                sky = {rgb for row in cells[4:-4] for _, _, rgb in row[w * 2 // 3:] if rgb}
+                assert len(sky) >= 16, f"夜景或立绘丢失 {w}×{h}"
+        t.go("\x1b[A", "从 0 到 9")
+        t.go("\x1b[C", "查看十六进制")
+        t.go("\r", "十六进制对照", "BIN")
+        t.go("\x1b", "榜单与回放")
+        click_label(t, "F10 设置", "◆ 蓝紫", "音量 70%")
+        click_label(t, "◇ 青绿", "◆ 青绿")
+        click_label(t, "◇ 黑白", "◆ 黑白")
+        colors = {v for row in t.frame(True) for _, fg, bg in row for v in (fg, bg) if v}
+        assert len(colors) >= 6 and all(r == g == b for r, g, b in colors)
+        click_label(t, "◇ 蓝紫", "◆ 蓝紫")
+        click_label(t, "F10 返回", "密码破译")
+        click_label(t, "密码破译", "选择难度", "8 次机会", "5 次机会")
+        click_label(t, "2  困难", "输入名称")
+        t.resize(40, 16)
+        t.expect("输入名称")
+        longest = "abcdefghijklmnopqrstuvwxyz12345"
+        t.go(longest, longest + "▏")
+        t.go("\x1b[3~", "输入名称", absent=(longest,))  # Delete
+        t.go("Ash\r", "机会 5/5", "无提示", "等你出招")
+        t.go("/MENU\r", "榜单与回放")
+    print("PASS 不同尺寸的菜单顺序、渐变对比度、夜景、键盘导航和点击切换主题及难度")
+
+
+def keypad_cells(t):
+    keys = {}
+    for y, row in enumerate(t.frame(colors=True)):
+        visible = [(x, c, bg) for x, (c, _, bg) in enumerate(row) if c.strip()]
+        if "".join(c for _, c, _ in visible[:8]) in ("01234567", "89ABCDEF"):
+            keys.update((c, (x, y, bg)) for x, c, bg in visible[:8])
+    assert len(keys) == 16, t.text()
+    return keys
+
+
+def test_keypad_clues(directory):
+    with game(directory, 100, 36) as t:
+        t.go("21Ash\r", "当前猜测", "等你出招")
+        keys = keypad_cells(t)
+        assert len({key[2] for key in keys.values()}) == 1, "开局不能提前显示任何线索"
+        for digit in "125":
+            x, y, _ = keys[digit]
+            t.click(x + 1, y + 1)
+        click_label(t, "提交", "01   125", "找到线索", "1 位正确", "1 位错位")
+        keys = keypad_cells(t)
+        assert len({keys[d][2] for d in "125F"}) == 4, "正确、错位、排除和未猜应分色"
+        assert keys["F"][2] == keys["0"][2], "未猜中的答案字符不能提前高亮"
+        t.go("/HINT\r/HINT\r", "已知 F", "提示 0/2")
+        keys = keypad_cells(t)
+        assert keys["1"][2] == keys["F"][2] != keys["0"][2]
+        t.resize(40, 16)
+        t.expect("已知 F", "搭档", "提交", "F10 设置", absent=("当前猜测",))
+        keys = keypad_cells(t)
+        assert len({keys[d][2] for d in "1250"}) == 4
+        t.go("/RESTART\r", "等你出招", "机会 8/8", absent=("已知 F",))
+        assert len({key[2] for key in keypad_cells(t).values()}) == 1
+        t.go("/MENU\r", "榜单与回放")
+        # 经典 HEX 会独立播种。000 不能全对，但可能恰好有一位正确。
+        t.go("9000\r", "位置和值均正确", "机会 7/8")
+        frame = t.text()
+        assert ("0 位" in frame and "再想一想" in frame) or ("1 位" in frame and "找到线索" in frame)
+        assert len({key[2] for key in keypad_cells(t).values()}) == 1, "经典 HEX 不公开逐位信息"
+        t.go("\x1b", "放弃当前回合")
+        t.go("\x1b[C\r", "榜单与回放")
+    print("PASS 点击数字键和提交、公开线索着色、提示、缩放、重开和经典玩法隔离")
+
+
+def test_command_palette(directory):
+    with game(directory, 100, 36) as t:
+        t.go("21Ash\r1", "当前猜测", "机会 8/8")
+        click_label(t, "/ 指令", "HINT", "TABLE", "HELP", "RESTART", "SAVE", "MENU")
+        click_label(t, "MENU", "> /MENU", "机会 8/8")
+        click_label(t, "清空", "> /_", "机会 8/8")
+        t.go("\x1b", "当前猜测", absent=("> /MENU",))
+        t.go("/", "输入指令")
+        click_label(t, "STATUS", "> /STATUS")
+        click_label(t, "执行 ↵", "本局记录", "已用机会 0/8")
+        t.go("\x1b", "机会 8/8")
+        t.resize(40, 16)
+        t.expect("指令", "存档", "提交")
+        click_label(t, "指令", "HINT", "TABLE", "HELP", "RESTART", "SAVE", "MENU", "STATUS")
+        t.go("ABCDEFGHIJKLMNOPQRS", "/ABCDEFGHIJKLMNOPQRS_")
+        click_label(t, "HINT", "> /HINT", "机会 8/8")
+        click_label(t, "执行", "已知 1", "机会 7/8")
+        t.go("F2", "1      F      2")
+        click_label(t, "记录  指令", "本局记录", "已用机会 1/8")
+        t.go("\x1b", "已知 1", "提交")
+        t.go("\r", "破译成功", "正确答案  1F2")  # 清空指令不清除首位，退出记录页后回车仍能提交。
+        t.go("\x1b", "榜单与回放")
+        t.go("t\r/", "END", "STATUS", absent=("SAVE", "RESTART", "MENU"))
+        click_label(t, "END", "> /END", "机会 8/8")
+        t.go("\r", "限时结算")
+        t.go("\x1b", "榜单与回放")
+    print("PASS 鼠标选择指令、确认执行、保留输入与限时指令筛选")
+
+
 def test_startup(directory):
+    with game(directory, 40, 16, motion=True, intro=True) as t:
+        t.click(1, 1)  # 开场画面的任意位置都能跳过。
+        t.expect("榜单与回放", "密码破译", absent=("ARCADE SYSTEM",))
     with game(directory, 88, 27, motion=True, intro=True) as t:
         t.expect("ARCADE SYSTEM", "载入加密字符", absent=("榜单与回放",))
         t.expect("PRESS ANY KEY", absent=("榜单与回放",))
@@ -524,7 +675,8 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as tmp:
         test_replay_controls(Path(tmp))
     for check_case in (test_challenges, test_profiles, test_arena_feedback, test_classic_feedback,
-                       test_companion_and_fireworks, test_startup):
+                       test_companion_and_fireworks, test_startup, test_modern_hall, test_keypad_clues,
+                       test_command_palette):
         with tempfile.TemporaryDirectory() as tmp:
             check_case(Path(tmp))
     for w, h, motion in [(40, 16, False), (88, 27, True)]:

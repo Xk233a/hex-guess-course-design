@@ -12,7 +12,8 @@ enum TcColor {
     TC_PORTRAIT, TC_GRADIENT = TC_PORTRAIT + 29,
     TC_SKY = TC_GRADIENT + 32, TC_FOCUS = TC_SKY + 24,
     TC_FIREWORK = TC_FOCUS + 16, TC_IMPACT = TC_FIREWORK + 20,
-    TC_CLUE = TC_IMPACT + 16, TC_COLORS = TC_CLUE + 16
+    TC_CLUE = TC_IMPACT + 16, TC_RAISED = TC_CLUE + 16,
+    TC_CITY, TC_MOON = TC_CITY + 8, TC_COLORS = TC_MOON + 8
 };
 
 typedef struct { int x, y, w, h; } TcRect;
@@ -44,7 +45,6 @@ int tc_text_width(const char *text);
 int tc_text(int x, int y, int space, int foreground, int background, const char *text);
 int tc_printf(int x, int y, int space, int foreground, int background, const char *format, ...);
 void tc_center(TcRect row, int foreground, int background, const char *text);
-void tc_box(TcRect box, int edge, int background);
 int tc_gradient(int column, int width);
 void tc_meter(int x, int y, int width, int value, int maximum, int lit, int dim, int background);
 

@@ -124,20 +124,20 @@ int art_wordmark(TcRect a, uint64_t now, int reduced)
 {
     /* H E X [space] G U E S S, drawn two raster rows per character cell. */
     static const unsigned char bitmap[8][7] = {
-        {17,17,17,31,17,17,17}, {31,16,16,30,16,16,31}, {17,17,10,4,10,17,17},
-        {15,16,16,23,17,17,15}, {17,17,17,17,17,17,14}, {31,16,16,30,16,16,31},
-        {15,16,16,14,1,1,30}, {15,16,16,14,1,1,30}
+        {27,27,27,31,27,27,27}, {31,24,24,30,24,24,31}, {27,27,14,4,14,27,27},
+        {15,24,24,27,25,25,15}, {27,27,27,27,27,27,14}, {31,24,24,30,24,24,31},
+        {15,24,24,14,3,3,30}, {15,24,24,14,3,3,30}
     };
     static const unsigned char small[8][5] = {
         {5,5,7,5,5}, {7,4,6,4,7}, {5,5,2,5,5}, {7,4,5,5,7},
         {5,5,5,5,7}, {7,4,6,4,7}, {7,4,7,1,7}, {7,4,7,1,7}
     };
-    int narrow = a.w < 50;
+    int narrow = a.w < 50 || a.h < 4;
     int cols = narrow ? 3 : 5, rows = narrow ? 5 : 7;
     int letter, y, x, logical = narrow ? 33 : 50;
-    int sweep = reduced ? -99 : (int)((now / 46) % 123) - 16;
+    int sweep = reduced ? -99 : (int)((now / 65) % 156) - 16;
     if (a.w < logical || a.h < (rows+1)/2) {
-        tc_center(a, TC_BRIGHT, TC_BLACK, "H E X   G U E S S");
+        tc_center(a, TC_BRIGHT, TC_KEEP_BG, "H E X   G U E S S");
         return 1;
     }
     a.x += (a.w - logical) / 2;
@@ -149,11 +149,12 @@ int art_wordmark(TcRect a, uint64_t now, int reduced)
                 int mask = (1 << (cols - 1)) >> x;
                 int top = bits[y * 2] & mask;
                 int bottom = y < rows/2 && bits[y * 2 + 1] & mask;
-                int color = abs(sweep - origin - x + y) < 2 ? TC_WHITE :
-                            tc_gradient(origin + x + y, logical + 3);
+                int start = narrow ? 14 : 21;
+                int color = letter < 3 || abs(sweep - origin - x + y) < 2 ? TC_WHITE :
+                            tc_gradient(origin + x + y - start, logical - start + 3);
                 if (top || bottom) {
                     tc_pixel(a.x + origin + x, a.y + y,
-                             top && bottom ? 0x2588 : top ? 0x2580 : 0x2584, color, TC_BLACK);
+                             top && bottom ? 0x2588 : top ? 0x2580 : 0x2584, color, TC_KEEP_BG);
                 }
             }
         }
@@ -211,50 +212,143 @@ static int portrait_pixel(const Portrait *p, int x, int y, int blink, int bg)
     return portrait_color(index, bg);
 }
 
-/* A striped twilight disc behind the cutout. Coordinates are half-cells. */
-static int moon(int x, int y, int diameter, int background)
+/* Draw two square pixels per cell. A column has the same roofline at every
+   frame, so only the starlight, comet and blinking eyes need to be repainted. */
+static int skyline(int x, int y, int h, int near)
 {
-    int dx = x * 2, dy = y * 2 - diameter;
-    if (dx * dx + dy * dy >= diameter * diameter) { return background; }
-    if (y > diameter * 2 / 3 && (diameter - y) % 4 == 0) { return background; }
-    return TC_SKY + y * 23 / diameter;
+    int width = near ? 6 : 4;
+    uint32_t seed = scatter((uint32_t)(x / width + (near ? 139 : 311)));
+    int roof = h - h * (int)((near ? 10 : 21) + seed % 19) / 100;
+    int col = x % width, row = y - roof;
+    if (row < 0) {
+        if (col == 1 && (seed & 4) && row >= -3) {
+            return row == -3 ? TC_LILAC : TC_CITY + (near ? 1 : 5);
+        }
+        return -1;
+    }
+    if (col % 2 && col < width - 1 && row % 3 == 1 &&
+        (scatter(seed + (uint32_t)(row * 7 + col)) & 3) == 1) {
+        return near ? TC_GLOW4 : TC_SKY + 19;
+    }
+    return TC_CITY + (near ? 0 : 4) + (int)(seed % 3);
 }
 
-void art_heroine(TcRect a, int background, enum CharacterMood mood, uint64_t now, int reduced)
+static int twilight(int x, int y, int w, int h, int moon_x)
 {
-    const Portrait *p = portraits;
-    int x, y, x0, y0, diameter, blink;
-    int limit = (int)(sizeof(portraits) / sizeof(portraits[0]));
-    int i = 0;
-    while (i < limit && (portraits[i].w > a.w || portraits[i].h > a.h * 2)) { ++i; }
-    if (i == limit) { return; }
-    p = &portraits[i];
-    x0 = (a.w - p->w) / 2;
-    y0 = (a.h - p->h / 2) / 2;
-    diameter = min_int(a.w - 2, p->h * 9 / 10);
-    blink = !reduced && now % 4600 >= 4460 ? 3 : 0;
-    for (y = 0; y < a.h; ++y) {
-        for (x = 0; x < a.w; ++x) {
-            int row = (y - y0) * 2;
-            int top = portrait_pixel(p, x - x0, row, blink,
-                       moon(x - a.w / 2, row, diameter, background));
-            int bottom = portrait_pixel(p, x - x0, row + 1, blink,
-                          moon(x - a.w / 2, row + 1, diameter, background));
-            if (top != background || bottom != background) {
-                tc_pixel(a.x + x, a.y + y, top == bottom ? 0x2588 : 0x2580, top, bottom);
-            }
+    int size = min_int(w, h);
+    int dx = x - moon_x, dy = y - h * 31 / 100;
+    int d2 = dx * dx + dy * dy;
+    int radius = max_int(3, size * 19 / 100);
+    int sky = min_int(23, (y * 29 + x * 2 * h / w) / h);
+    int color;
+    if (y >= h / 2) {
+        color = skyline(x, y, h, 1);
+        if (color >= 0) { return color; }
+        color = skyline(x + 7, y, h, 0);
+        if (color >= 0) { return color; }
+    }
+    if (d2 < radius * (radius + 1)) {
+        return TC_MOON + (dy + radius) * 7 / (2 * radius);
+    }
+    if (d2 < 4 * radius * radius) { sky += 4 - d2 / (radius * radius); }
+    /* Thin illuminated clouds flank the horizon. */
+    if (y > h / 3 && y < h * 3 / 4) {
+        uint32_t cloud = scatter((uint32_t)(y + 431));
+        if (cloud % 4 == 0 && abs(x - (int)((cloud >> 8) % w)) < w / 5) { sky += 2; }
+    }
+    return TC_SKY + min_int(23, sky);
+}
+
+static void stars(TcRect a, int moon_x, uint64_t now, int reduced)
+{
+    int count = min_int(46, a.w * a.h / 38);
+    int i;
+    for (i = 0; i < count; i++) {
+        uint32_t seed = scatter((uint32_t)(6841 + 97 * i));
+        int x = (int)(seed % a.w), y = (int)((seed >> 10) % max_int(1, a.h * 3 / 5));
+        int lit = !reduced && (now / 225 + i * 7) % 23 < 2;
+        int color = lit ? TC_WHITE : i % 3 ? TC_GLOW5 : TC_LILAC;
+        if (twilight(x, y * 2, a.w, a.h * 2, moon_x) >= TC_MOON ||
+            twilight(x, y * 2 + 1, a.w, a.h * 2, moon_x) >= TC_MOON) { continue; }
+        tc_pixel(a.x + x, a.y + y, i % 11 == 0 ? 0x2726 : 0x00b7, color, TC_KEEP_BG);
+    }
+    if (!reduced && a.w >= 20 && a.h >= 8) {
+        int head = (int)((now / 56) % 116);
+        for (i = 0; i < 6 && i <= head; i++) {
+            int x = a.w - 2 - head + i, y = head - i;
+            if (x < 0 || y >= a.h * 2 / 3) { continue; }
+            tc_pixel(a.x + x, a.y + y, i ? 0x2571 : 0x2726, TC_GLOW6 - i, TC_KEEP_BG);
         }
     }
-    if (a.w >= 28) {
-        static const int stars[][2] = { {12,19}, {85,9}, {4,49}, {94,64}, {78,3} };
-        for (i = 0; i < 5; ++i) {
-            int lit = !reduced && ((now / 270 + i * 3) % 9 < 2);
-            x = a.w * stars[i][0] / 100;
-            y = a.h * stars[i][1] / 100;
-            if (x >= x0 && x < x0 + p->w && y >= y0 && y < y0 + p->h/2 &&
-                (p->rows[(y-y0)*2][x-x0] != '.' || p->rows[(y-y0)*2+1][x-x0] != '.')) { continue; }
-            tc_pixel(a.x+x, a.y+y, lit || i < 2 ? 0x2726 : 0x00b7,
-                     lit || mood == HEROINE_SCAN ? TC_WHITE : i % 2 ? TC_LILAC : TC_CYAN, background);
+}
+
+void art_scene(TcRect a, int left, int reveal, enum CharacterMood mood, uint64_t now, int reduced)
+{
+    const Portrait *p;
+    int x, y, x0, y0, blink;
+    int moon_x = left + (a.w - left) * 29 / 100;
+    int limit = (int)(sizeof(portraits) / sizeof(portraits[0]));
+    int i = 0;
+    if (a.w < 1 || a.h < 1) { return; }
+    for (y = 0; y < a.h; ++y) {
+        for (x = 0; x < a.w; ++x) {
+            int top = twilight(x, 2 * y, a.w, 2 * a.h, moon_x);
+            int bottom = twilight(x, 2 * y + 1, a.w, 2 * a.h, moon_x);
+            tc_pixel(a.x + x, a.y + y, top == bottom ? ' ' : 0x2580, top, bottom);
+        }
+    }
+    stars(a, moon_x, now, reduced);
+    if (!reveal) { return; }
+    while (i < limit && (portraits[i].w > a.w - left || portraits[i].h > a.h * 2)) { ++i; }
+    if (i == limit) { return; }
+    p = &portraits[i];
+    x0 = left + (a.w - left - p->w) * 2 / 3;
+    y0 = a.h - p->h * reveal / 200;
+    blink = !reduced && now % 4600 >= 4460 ? 3 : 0;
+    for (y = y0; y < a.h; ++y) {
+        for (x = x0; x < x0 + p->w; ++x) {
+            int row = (y - y0) * 2;
+            int top = portrait_pixel(p, x - x0, row, blink, -1);
+            int bottom = portrait_pixel(p, x - x0, row + 1, blink, -1);
+            if (top < 0 && bottom < 0) { continue; }
+            if (top < 0) { top = twilight(x, 2 * y, a.w, 2 * a.h, moon_x); }
+            if (bottom < 0) { bottom = twilight(x, 2 * y + 1, a.w, 2 * a.h, moon_x); }
+            tc_pixel(a.x + x, a.y + y, top == bottom ? 0x2588 : 0x2580, top, bottom);
+        }
+    }
+    if (mood == HEROINE_GREET) {
+        tc_pixel(a.x + a.w - 3, a.y + 1, 0x2665, TC_DANGER, TC_KEEP_BG);
+    } else if (mood == HEROINE_SCAN) {
+        tc_pixel(a.x + a.w - 3, a.y + 1, 0x2726, TC_WHITE, TC_KEEP_BG);
+    }
+}
+
+/* A calm ridge and a steep summit identify the two difficulty choices. */
+void art_peaks(TcRect a, int hard, int active)
+{
+    int x, y, h = 2 * a.h;
+    int radius = max_int(2, h / 5);
+    for (x = 0; x < a.w; x++) {
+        int dx = x - a.w * (hard ? 2 : 3) / 5;
+        int distance = abs(x - a.w * (hard ? 3 : 2) / 5);
+        int peak = hard ? h / 7 + distance : h * 2 / 5 + distance / 2;
+        int back = h * 2 / 3 - abs(x - a.w / 2) / 4;
+        int foot = h - 1 - abs(x - a.w * 3 / 5) / 4;
+        int top = 0;
+        for (y = 0; y < h; ++y) {
+            int dy = y - h / 3;
+            int color = TC_SKY + min_int(23, (hard ? 3 : 0) + y * 26 / h);
+            if (dx * dx + dy * dy < radius * (radius + 1)) { color = TC_MOON + 2; }
+            else if (scatter((uint32_t)(y * 71 + x)) % 39 == 7) { color = TC_GLOW5; }
+            if (y >= back) { color = TC_CITY + 6; }
+            if (y >= peak) {
+                int snow = hard && y < h / 3 + (x * 11 % 3);
+                color = snow ? TC_MOON + 5 : x < a.w * (hard ? 3 : 2) / 5 ? TC_CITY + 4 : TC_CITY + 2;
+            }
+            if (y >= foot) { color = TC_CITY; }
+            if (!active && color >= TC_SKY && color < TC_FOCUS) { color = TC_SKY + (color - TC_SKY) * 3 / 4; }
+            if (!(y % 2)) { top = color; }
+            else { tc_pixel(a.x + x, a.y + y / 2, top == color ? ' ' : 0x2580, top, color); }
         }
     }
 }
@@ -271,24 +365,6 @@ void art_lock(TcRect a, int open, int color, int background)
         return;
     }
     for (i = 0; i < 5; i++) { tc_text(x, y + i, 12, color, background, open ? unlocked[i] : locked[i]); }
-}
-
-void art_trace(TcRect a, uint64_t now, int reduced)
-{
-    int x, y, wave, start;
-    if (a.w < 4 || a.h < 2) { return; }
-    start = reduced ? 27 : (int)((now / 105) % 720);
-    for (x = 0; x < a.w; x++) {
-        double t = (x + start) * 0.20;
-        double sample = sin(t) + sin(t * 1.9) * 0.38 + sin(t * 0.267) * 0.27;
-        wave = a.h / 2 - (int)(sample * (a.h - 1) / 3.8);
-        wave = min_int(a.h - 1, max_int(0, wave));
-        for (y = wave + 1; y < a.h; y++) {
-            if (!((x + y) % 3)) { tc_pixel(a.x + x, a.y + y, 0x00b7, TC_GLOW1, TC_PANEL); }
-        }
-        tc_pixel(a.x + x, a.y + wave, x % 8 == 0 ? 0x25c6 : 0x2022,
-                 (x + start) % 17 < 5 ? TC_FLARE : TC_GLOW3, TC_PANEL);
-    }
 }
 
 void art_digit(TcRect a, char digit, int foreground, int background)

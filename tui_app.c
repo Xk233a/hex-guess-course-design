@@ -176,8 +176,8 @@ static void change_settings(TuiApp *a, int action)
             a->settings.effects = a->effects_on = !a->effects_on;
             message = a->effects_on ? "游戏音效已开启" : "游戏音效已关闭";
             break;
-        case A_THEME:
-            a->settings.theme = (a->settings.theme + 1) % 3;
+        case A_THEME: case A_THEME_BLUE: case A_THEME_MINT: case A_THEME_MONO:
+            a->settings.theme = action == A_THEME ? (a->settings.theme + 1) % 3 : action - A_THEME_BLUE;
             tc_theme(a->settings.theme);
             message = a->settings.theme == 1 ? "主题 · 青绿" : a->settings.theme ? "主题 · 黑白" : "主题 · 蓝紫";
             break;
@@ -742,7 +742,7 @@ static void back_action(TuiApp *a)
     if (a->view == V_HOME) { confirm_screen(a, CONFIRM_EXIT); return; }
     if (a->view == V_ARENA || a->view == V_CLASSIC) {
         if (a->reached_end) { update_round_result(a); return; }
-        if (a->command_open) { a->command_open = 0; return; }
+        if (a->command_open) { a->command_open = 0; a->focus = A_SUBMIT; return; }
         confirm_screen(a, CONFIRM_ABANDON);
         return;
     }
@@ -862,18 +862,22 @@ static void restart_round(TuiApp *a, int ask)
 
 static void run_action(TuiApp *a, int action);
 
+const char *const tui_commands[CMD_COUNT] = {
+    "HINT", "HELP", "TABLE", "SAVE", "STATUS", "RESTART", "MENU", "END"
+};
+
 static void submit_command(TuiApp *a)
 {
     a->command_open = 0;
     a->focus = A_SUBMIT;
-    if (strcmp(a->command, "HINT") == 0) { give_hint(a); }
-    else if (strcmp(a->command, "HELP") == 0) { run_action(a, A_HELP); }
-    else if (strcmp(a->command, "TABLE") == 0) { run_action(a, A_TABLE); }
-    else if (strcmp(a->command, "STATUS") == 0) { run_action(a, A_STATUS); }
-    else if (strcmp(a->command, "RESTART") == 0) { restart_round(a, 0); }
-    else if (strcmp(a->command, "SAVE") == 0) { save_round(a, 0); }
-    else if (a->mode == MODE_SPRINT && !strcmp(a->command, "END")) { finish_sprint(a); }
-    else if (strcmp(a->command, "MENU") == 0) { abandon(a); }
+    if (strcmp(a->command, tui_commands[CMD_HINT]) == 0) { give_hint(a); }
+    else if (strcmp(a->command, tui_commands[CMD_HELP]) == 0) { run_action(a, A_HELP); }
+    else if (strcmp(a->command, tui_commands[CMD_TABLE]) == 0) { run_action(a, A_TABLE); }
+    else if (strcmp(a->command, tui_commands[CMD_STATUS]) == 0) { run_action(a, A_STATUS); }
+    else if (strcmp(a->command, tui_commands[CMD_RESTART]) == 0) { restart_round(a, 0); }
+    else if (strcmp(a->command, tui_commands[CMD_SAVE]) == 0) { save_round(a, 0); }
+    else if (a->mode == MODE_SPRINT && !strcmp(a->command, tui_commands[CMD_END])) { finish_sprint(a); }
+    else if (strcmp(a->command, tui_commands[CMD_MENU]) == 0) { abandon(a); }
     else if (a->command_length) { reject_input(a, "指令无效，F1 查看说明。"); }
 }
 
@@ -902,6 +906,14 @@ static void primary_action(TuiApp *a)
 
 static void run_action(TuiApp *a, int action)
 {
+    if (a->view == V_ARENA && a->command_open && action >= A_PICK_COMMAND && action < A_PICK_COMMAND + CMD_COUNT) {
+        /* Picking a command only edits the field. MENU and RESTART still need confirmation. */
+        const char *value = tui_commands[action - A_PICK_COMMAND];
+        a->command_length = snprintf(a->command, sizeof(a->command), "%s", value);
+        a->focus = A_SUBMIT;
+        sound_play(FX_KEY);
+        return;
+    }
     if (action >= A_MENU_NUM && action < A_MENU_NUM + 10 && a->view == V_HOME) {
         choose_menu(a, action - A_MENU_NUM);
         return;
@@ -934,7 +946,7 @@ static void run_action(TuiApp *a, int action)
         return;
     }
     switch (action) {
-        case A_PLAYERS:
+        case A_PLAYER_LINK: case A_PLAYERS:
             read_players(a);
             go_to(a, V_PLAYERS, A_SLOT + a->profile->slot);
             break;
@@ -1023,7 +1035,8 @@ static void run_action(TuiApp *a, int action)
             if (tui_base_view(a) == V_ARENA) { overlay(a, V_STATUS, A_BACK); sound_play(FX_SELECT); }
             break;
         case A_SETTINGS: overlay(a, V_SETTINGS, A_MUSIC); sound_play(FX_SELECT); break;
-        case A_MUSIC: case A_EFFECTS: case A_MOTION: case A_VOL_DOWN: case A_VOL_UP: case A_THEME: case A_FLASH:
+        case A_MUSIC: case A_EFFECTS: case A_MOTION: case A_VOL_DOWN: case A_VOL_UP: case A_FLASH:
+        case A_THEME: case A_THEME_BLUE: case A_THEME_MINT: case A_THEME_MONO:
             change_settings(a, action);
             break;
         case A_CONFIRM:
@@ -1056,8 +1069,13 @@ static void run_action(TuiApp *a, int action)
             break;
         case A_CLEAR:
             if (a->reached_end) { break; }
-            a->input_length = a->command_length = 0;
-            a->input[0] = a->command[0] = '\0';
+            if (a->command_open) {
+                a->command_length = 0;
+                a->command[0] = '\0';
+            } else {
+                a->input_length = 0;
+                a->input[0] = '\0';
+            }
             a->focus = A_SUBMIT;
             sound_play(FX_BACK);
             break;
@@ -1190,6 +1208,7 @@ static void keyboard(TuiApp *a, TcEvent event)
                 if (a->command_length + 1 < (int)sizeof(a->command)) {
                     a->command[a->command_length++] = letter;
                     a->command[a->command_length] = '\0';
+                    a->focus = A_SUBMIT;
                     sound_play(FX_KEY);
                 }
                 return;
@@ -1275,14 +1294,20 @@ static void app_step(TuiApp *a)
         return;
     }
     if (event.kind != TC_IDLE) { a->dirty = 1; }
-    if (event.kind == TC_STOP) { a->quitting = 1; }
-    else if (event.kind == TC_KEY) { keyboard(a, event); }
+    if (event.kind == TC_STOP) { a->quitting = 1; return; }
+    /* A resize notice must not accept invisible guesses or menu selections. */
+    if (!ui_has_room()) { return; }
+    if (event.kind == TC_KEY) { keyboard(a, event); }
     else if (event.kind == TC_CLICK) {
         if (a->view == V_INTRO) { startup(a); return; }
         if (a->view == V_EXIT) { a->quitting = 1; return; }
         if (a->reached_end && (event.target == A_SUBMIT || event.target == A_ADVANCE)) { update_round_result(a); return; }
         if (a->reached_end) { return; }
-        if (a->view != V_ARCHIVE || (event.target != A_SCROLL_UP && event.target != A_SCROLL_DOWN)) {
+        /* A mouse shortcut must not turn the next Enter into another hint or
+           reopen an overlay instead of submitting the pending guess. */
+        if (a->view == V_ARENA || a->view == V_CLASSIC) {
+            a->focus = A_SUBMIT;
+        } else if (a->view != V_ARCHIVE || (event.target != A_SCROLL_UP && event.target != A_SCROLL_DOWN)) {
             a->focus = event.target;
         }
         run_action(a, event.target);

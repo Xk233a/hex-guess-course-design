@@ -20,69 +20,70 @@ static TcRect bottom(Layout l, int wanted_width)
     return (TcRect){ b.x + (b.w - width) / 2, b.y + b.h - 1, width, 1 };
 }
 
-static void big_button(TcRect rect, int id, const char *title, const char *meta,
-                       const char *note, int number, const TuiApp *a)
+static void difficulty_option(TcRect r, int hard)
 {
-    int state = tc_target(rect, id);
+    int state = tc_target(r, hard ? A_HARD : A_EASY);
     int bg = state ? TC_INDIGO : TC_PANEL;
-    int fg = state ? TC_WHITE : TC_PAPER;
-    int tall = rect.h >= 10;
-    tc_box(rect, state ? TC_BRIGHT : TC_EDGE, bg);
-    tc_center((TcRect){ rect.x + 1, rect.y + 1, rect.w - 2, 1 }, fg, bg, title);
-    if (tall) {
-        art_digit((TcRect){ rect.x + 1, rect.y + 3, rect.w - 2, 3 }, (char)('0' + number),
-                  state ? TC_LILAC : TC_CYAN, bg);
+    int art = r.h >= 9 ? r.h - 5 : 0;
+    int y = r.y + art + 1;
+    tc_fill(r, ' ', bg, bg);
+    if (art) { art_peaks((TcRect){ r.x, r.y, r.w, art }, hard, state); }
+    tc_center((TcRect){ r.x, y, r.w, 1 }, state ? TC_WHITE : TC_SOFT, bg,
+              hard ? "2  困难" : "1  简单");
+    if (r.w >= 24) {
+        tc_center((TcRect){ r.x, y + 2, r.w, 1 }, state ? TC_BRIGHT : TC_SOFT, bg,
+                  hard ? "5 次机会  ·  无提示" : "8 次机会  ·  2 次提示");
+    } else {
+        tc_center((TcRect){ r.x, y + 1, r.w, 1 }, TC_PAPER, bg, hard ? "5 次机会" : "8 次机会");
+        tc_center((TcRect){ r.x, y + 2, r.w, 1 }, TC_SOFT, bg, hard ? "无提示" : "2 次提示");
     }
-    tc_center((TcRect){ rect.x + 1, rect.y + (tall ? 7 : 2), rect.w - 2, 1 }, TC_LILAC, bg, meta);
-    tc_center((TcRect){ rect.x + 1, rect.y + (tall ? 8 : 3), rect.w - 2, 1 }, TC_SOFT, bg, note);
     if (state) {
-        int width = ui_min(rect.w - 4, 18);
-        tc_line(rect.x + (rect.w - width) / 2, rect.y + rect.h - 1, width,
-                0x2501, a->reduced || !a->settings.flash ? TC_CYAN : art_pulse((int)((a->now / 105) % 9) + 4), bg);
+        tc_pixel(r.x + 1, y, 0x203a, TC_CYAN, bg);
+        ui_surface((TcRect){ r.x, r.y + r.h - 1, r.w, 1 }, state == 3 ? TC_WHITE : TC_FOCUS);
     }
 }
 
 static void difficulty_page(const TuiApp *a, Layout l)
 {
     TcRect b = l.body;
-    int width = ui_min(b.w, 100);
-    int x = b.x + (b.w - width) / 2;
     int gap = b.w >= 62 ? 3 : 1;
-    int w = (width - gap) / 2;
-    int y = b.y + (b.h >= 18 ? 4 : 2);
-    int h = ui_min(b.h - (y - b.y) - 2, 14);
-    ui_title(l, "02", "选择难度", tui_mode_name(a->mode));
-    if (!l.compact) {
-        tc_center((TcRect){ x, b.y + 1, width, 1 }, TC_SOFT, TC_BLACK, "本场使用同一难度，下一场可以重新选择。");
-    }
-    big_button((TcRect){ x, y, w, h }, A_EASY, "1  简单", "8 次机会", "2 次提示", 8, a);
-    big_button((TcRect){ x + w + gap, y, width - w - gap, h }, A_HARD, "2  困难", "5 次机会", "无提示", 5, a);
+    int w = (b.w - gap) / 2;
+    int offset = b.h >= 15 ? 3 : 2;
+    int h = b.h - offset - 2;
+    const char *id = a->mode == MODE_DUEL ? "04" : a->mode == MODE_ROUTE ? "03" : "02";
+    ui_title(l, id, "选择难度", tui_mode_name(a->mode));
+    difficulty_option((TcRect){ b.x, b.y + offset, w, h }, 0);
+    difficulty_option((TcRect){ b.x + w + gap, b.y + offset, b.w - w - gap, h }, 1);
     ui_back(l);
 }
 
 static void name_page(const TuiApp *a, Layout l)
 {
     TcRect b = l.body;
-    int width = ui_min(70, b.w);
-    int x = b.x + (b.w - width) / 2;
-    int y = b.y + (b.h >= 17 ? 5 : 2);
-    int box_h = b.h >= 17 ? 8 : 6;
-    int bg = TC_INDIGO;
+    TcRect row = ui_actions(l);
+    int y = b.y + 2;
+    int h = row.y - y - 1;
+    int inset = h >= 8;
+    int field = y + 3 + inset;
     const char *prompt = (a->name_stage == NAME_PROFILE || a->name_stage == NAME_SLOT) ? "创建玩家档案" :
                          a->name_stage == NAME_PLAYER1 ? "玩家 1 · 登记" : "玩家 2 · 登记";
     const int ids[] = { A_ADVANCE, A_BACK };
     const char *const labels[] = { "确认名称", "取消" };
-    ui_title(l, "02", "输入名称", "PLAYER NAME");
-    ui_panel((TcRect){ x, y, width, box_h }, prompt, TC_CYAN);
-    tc_printf(x + 2, y + 1, width - 4, TC_SOFT, TC_PANEL, "直接回车使用 %s", tui_name_default(a));
-    tc_line(x + 2, y + 3, width - 4, ' ', bg, bg);
-    tc_text(x + 3, y + 3, 2, TC_CYAN, bg, "›");
-    int written = tc_text(x + 5, y + 3, width - 8, TC_WHITE, bg, a->name);
-    if (a->reduced || !a->settings.flash || (a->now / 490) % 2 == 0) { tc_pixel(x + 5 + written, y + 3, 0x258f, TC_CYAN, bg); }
-    tc_text(x + 2, y + box_h - 2, width - 4, TC_MUTED, TC_PANEL,
+    int written;
+    ui_title(l, "ID", "输入名称", "PLAYER NAME");
+    ui_panel((TcRect){ b.x, y, b.w, h }, NULL, TC_CYAN);
+    tc_text(b.x + 2, y + inset, b.w - 4, TC_CYAN, TC_PANEL, prompt);
+    tc_printf(b.x + 2, y + 1 + inset, b.w - 4, TC_SOFT, TC_PANEL, "直接回车使用 %s", tui_name_default(a));
+    ui_surface((TcRect){ b.x + 1, field - inset, b.w - 2, 1 + 2 * inset }, TC_INDIGO);
+    tc_text(b.x + 2, field, 2, TC_CYAN, TC_INDIGO, "›");
+    written = tc_text(b.x + 4, field, b.w - 7, TC_WHITE, TC_INDIGO, a->name);
+    if (a->reduced || !a->settings.flash || (a->now / 490) % 2 == 0) {
+        tc_pixel(b.x + 4 + written, field, 0x258f, TC_CYAN, TC_INDIGO);
+    }
+    tc_text(b.x + 2, y + h - 2, b.w - 4, TC_MUTED, TC_PANEL,
             a->name_stage == NAME_PLAYER1 ? "与档案同名才累计个人成绩" :
             a->name_stage == NAME_PLAYER2 ? "两位玩家请使用不同的名字" : "支持中文 · 最多 31 字节");
-    ui_buttons(bottom(l, width), ids, labels, 2, 0);
+    ui_buttons(row, ids, labels, 2, 0);
 }
 
 static void route_nodes(const TuiApp *a, TcRect row)
@@ -97,21 +98,23 @@ static void route_nodes(const TuiApp *a, TcRect row)
         TcRect c = { row.x + i * (width + gap), row.y, width, row.h };
         char name[20];
         snprintf(name, sizeof(name), "%02d  %s", i + 1, label);
-        tc_box(c, passed ? TC_LILAC : active ? TC_CYAN : TC_EDGE, passed ? TC_INDIGO : TC_PANEL);
-        tc_center(c, passed || active ? TC_LILAC : TC_SOFT, passed ? TC_INDIGO : TC_PANEL, name);
-        if (row.h >= 5) { tc_center((TcRect){ c.x + 1, c.y + row.h - 2, c.w - 2, 1 }, TC_SOFT,
-                                 passed ? TC_INDIGO : TC_PANEL, passed ? "◆" : "◇"); }
+        int bg = passed ? TC_JADE : active ? TC_INDIGO : TC_PANEL;
+        int fg = passed ? TC_MINT : active ? TC_BRIGHT : TC_MUTED;
+        tc_fill(c, ' ', bg, bg);
+        if (row.h >= 6) {
+            art_digit((TcRect){ c.x, c.y + 1, c.w, 3 }, (char)('1' + i), fg, bg);
+            tc_center((TcRect){ c.x, c.y + c.h - 2, c.w, 1 }, fg, bg, label);
+        } else { tc_center(c, fg, bg, name); }
     }
 }
 
 static void route_page(const TuiApp *a, Layout l)
 {
     TcRect b = l.body;
-    int width = ui_min(96, b.w);
-    int x = b.x + (b.w - width) / 2;
+    int width = b.w, x = b.x;
     int y = b.y + 2;
-    int tall = b.h >= 18;
-    int graph_h = tall ? 5 : 3;
+    int tall = b.h >= 16;
+    int graph_h = tall ? 6 : 3;
     int sy = y + graph_h + 1;
     char line[128];
     int passed = a->route_stage == ROUTE_CLEARED;
@@ -137,7 +140,7 @@ static void route_page(const TuiApp *a, Layout l)
                   passed ? (a->new_achievements & ACH_CHALLENGE) ? "✦ 新成就 · 闯关英雄" :
                            a->board_saved ? "已进入本组前五" : "本次未上榜" : "未完成三关，本次试炼未上榜");
     }
-    ui_buttons(bottom(l, width), ids, labels, waiting ? 2 : 1, 0);
+    ui_buttons(ui_actions(l), ids, labels, waiting ? 2 : 1, 0);
 }
 
 static void duel_card(const TuiApp *a, TcRect r, int index, const char *status, int active)
@@ -159,10 +162,9 @@ static void duel_setup(const TuiApp *a, Layout l)
     int handoff = a->view == V_HANDOFF;
     int first = handoff ? duel_first(&a->match) : 0;
     TcRect b = l.body;
-    int width = ui_min(104, b.w);
-    int x = b.x + (b.w - width) / 2;
+    int width = b.w, x = b.x;
     int span = (width - 3) / 2;
-    int y = b.y + 2, h = b.h >= 18 ? 9 : 4;
+    int y = b.y + 2, h = b.h >= 18 ? 9 : b.h >= 15 ? 7 : 4;
     int ty = y + h + 1;
     char line[128];
     int i;
@@ -182,14 +184,14 @@ static void duel_setup(const TuiApp *a, Layout l)
                      a->match.completed + 1, a->match.wins[0], a->match.wins[1]);
         } else { snprintf(line, sizeof(line), "两人完成后一起揭晓答案。"); }
         tc_center((TcRect){ x, ty + 1, width, 1 }, TC_SOFT, TC_BLACK, line);
-        ui_buttons(bottom(l, width), ids, labels, 2, 0);
+        ui_buttons(ui_actions(l), ids, labels, 2, 0);
     } else {
         const int ids[] = { A_SINGLE, A_SERIES, A_BACK };
         const char *const labels[] = { "1 单场", "2 三局两胜", "取消" };
         snprintf(line, sizeof(line), "%s  ·  每人 %d 次机会", difficulty_name(a->difficulty), difficulty_max_attempts(a->difficulty));
         tc_center((TcRect){ x, ty, width, 1 }, TC_LILAC, TC_BLACK, line);
         tc_center((TcRect){ x, ty + 1, width, 1 }, TC_SOFT, TC_BLACK, "三局两胜每局换先手，平局加赛。");
-        ui_buttons(bottom(l, width), ids, labels, 3, a->focus == A_SERIES ? 1 : 0);
+        ui_buttons(ui_actions(l), ids, labels, 3, a->focus == A_SERIES ? 1 : 0);
     }
 }
 
@@ -217,8 +219,7 @@ static void duel_results(const TuiApp *a, Layout l)
 {
     const DuelMatch *m = &a->match;
     TcRect b = l.body;
-    int width = ui_min(106, b.w);
-    int x = b.x + (b.w - width) / 2;
+    int width = b.w, x = b.x;
     int y = b.y + (b.h >= 15 ? 4 : 3);
     int wide = width >= 70 && b.h >= 15;
     int done = duel_complete(m);
@@ -247,16 +248,15 @@ static void duel_results(const TuiApp *a, Layout l)
         duel_result_card(a, (TcRect){ x, y + (b.h >= 13 ? 4 : 3), width, 3 }, 1);
     }
     if ((a->new_achievements & ACH_DUEL) && b.h >= 13) {
-        tc_center((TcRect){ x, b.y + b.h - 2, width, 1 }, TC_LILAC, TC_BLACK, "✦ 新成就 · 对战冠军");
+        tc_center((TcRect){ x, ui_actions(l).y - 1, width, 1 }, TC_LILAC, TC_BLACK, "✦ 新成就 · 对战冠军");
     }
-    ui_buttons(bottom(l, width), ids, labels, 3, 0);
+    ui_buttons(ui_actions(l), ids, labels, 3, 0);
 }
 
 static void leaderboard(const TuiApp *a, Layout l)
 {
     TcRect b = l.body;
-    int width = ui_min(b.w, 96);
-    int x = b.x + (b.w - width) / 2;
+    int width = b.w, x = b.x;
     int y = b.y + 1;
     int wide = width >= 68, step = b.h >= 15 ? 2 : 1;
     const ScoreBoard *group = &a->scores.groups[a->board_id];
@@ -313,8 +313,7 @@ static int archive_capacity(int width, int height)
 static void archive_page(const TuiApp *a, Layout l)
 {
     TcRect b = l.body;
-    int width = ui_min(b.w, 100);
-    int x = b.x + (b.w - width) / 2;
+    int width = b.w, x = b.x;
     int step = width < 66 ? 2 : 1;
     int capacity = archive_capacity(width, b.h);
     int i, y = b.y + 2;
@@ -355,8 +354,9 @@ static void archive_page(const TuiApp *a, Layout l)
 static void playback_page(const TuiApp *a, Layout l)
 {
     TcRect b = l.body;
-    int width = ui_min(b.w, 78), x = b.x + (b.w - width) / 2;
-    int y = b.y, end = b.y + b.h - 1;
+    int width = b.w, x = b.x;
+    TcRect actions = ui_actions(l);
+    int y = b.y, end = actions.y;
     const Replay *r = &a->archive[a->replay_index];
     int index = a->replay_step, count = r->game.attempts_used;
     int done = index + 1 == count;
@@ -383,9 +383,10 @@ static void playback_page(const TuiApp *a, Layout l)
             int fg = mark == '+' ? TC_MINT : mark == 'o' || s->hint_position == i + 1 ? TC_LILAC : TC_SOFT;
             int px = x + width / 2 - 15 + i * 11;
             char digit = s->hint_position ? mask[i] : s->guess[i];
-            tc_box((TcRect){ px, y, 9, 5 }, fg, TC_PANEL);
-            if (digit != '_') { art_digit((TcRect){ px + 1, y + 1, 7, 3 }, digit, fg, TC_PANEL); }
-            if (mark) { tc_pixel(px + 4, y + 4, mark, fg, TC_PANEL); }
+            int bg = mark == '+' ? TC_JADE : mark == 'o' ? TC_INDIGO : TC_PANEL;
+            tc_fill((TcRect){ px, y, 9, 5 }, ' ', bg, bg);
+            if (digit != '_') { art_digit((TcRect){ px, y + 1, 9, 3 }, digit, fg, bg); }
+            if (mark) { tc_pixel(px + 4, y + 4, mark, fg, bg); }
         }
         y += 6;
     }
@@ -404,8 +405,8 @@ static void playback_page(const TuiApp *a, Layout l)
                  r->game.secret, r->result.score, r->result.seconds);
     } else { snprintf(line, sizeof(line), "+ 正确    o 错位    - 排除"); }
     tc_center((TcRect){ x, end - 1, width, 1 }, done ? TC_LILAC : TC_MUTED, TC_BLACK, line);
-    if (count == 1) { ui_button(bottom(l, width), A_BACK, "返回列表", BUTTON_PRIMARY); }
-    else { ui_buttons(bottom(l, width), ids, labels, 4, done ? 3 : a->autoplay_at ? 1 : 2); }
+    if (count == 1) { ui_button(actions, A_BACK, "返回列表", BUTTON_PRIMARY); }
+    else { ui_buttons(actions, ids, labels, 4, done ? 3 : a->autoplay_at ? 1 : 2); }
 }
 
 static void profile_page(const TuiApp *a, Layout l)
@@ -428,6 +429,8 @@ static void profile_page(const TuiApp *a, Layout l)
         tc_printf(b.x + 3, y + 8, left - 6, TC_PAPER, TC_PANEL, "%d 局   %d 胜   %d 负", p->games, p->wins, p->games - p->wins);
         tc_printf(b.x + 3, y + 9, left - 6, TC_SOFT, TC_PANEL, "胜率 %d%%   平均 %d 分", rate, average);
         tc_meter(b.x + 3, y + 10, left - 6, rate, 100, TC_CYAN, TC_GLOW1, TC_PANEL);
+        tc_printf(b.x + 3, y + 12, left - 6, TC_LILAC, TC_PANEL, "每日连续完成 %d 天", daily_streak(p, daily_today()));
+        tc_printf(b.x + 3, y + 13, left - 6, TC_SOFT, TC_PANEL, "限时 %d 分   连胜 %d 局", p->sprint_best, p->best_chain);
         x = b.x + left + 4;
         w = b.w - left - 6;
         first = y + 4;
@@ -443,13 +446,15 @@ static void profile_page(const TuiApp *a, Layout l)
     for (i = a->scroll; i < ACH_COUNT && i < a->scroll + cap; i++) {
         int unlocked = (p->achievements & (1 << i)) != 0;
         int sy = first + (i - a->scroll) * (wide && b.h >= 21 ? 2 : 1);
-        int bg = unlocked ? TC_INDIGO : TC_PANEL;
+        int bg = unlocked ? TC_JADE : TC_PANEL;
         tc_line(x, sy, w, ' ', bg, bg);
-        tc_printf(x + 1, sy, w - 2, unlocked ? TC_LILAC : TC_SOFT, bg, "%s %s", unlocked ? "◆" : "◇", ui_achievement[i]);
+        tc_printf(x + 1, sy, w - 2, unlocked ? TC_MINT : TC_SOFT, bg, "%s %s", unlocked ? "◆" : "◇", ui_achievement[i]);
         tc_text(x + 14, sy, w - 15, TC_MUTED, bg, achievement_note[i]);
     }
-    tc_printf(b.x, y + b.h - 2, b.w, TC_LILAC, TC_BLACK,
-              "每日 %d 天  限时 %d 分  连胜 %d 局", daily_streak(p, daily_today()), p->sprint_best, p->best_chain);
+    if (!wide) {
+        tc_printf(b.x, y + b.h - 2, b.w, TC_LILAC, TC_BLACK,
+                  "每日 %d 天  限时 %d 分  连胜 %d 局", daily_streak(p, daily_today()), p->sprint_best, p->best_chain);
+    }
     ui_scroll(bottom(l, b.w), a->scroll, ACH_COUNT, cap);
     ui_back(l);
 }
@@ -469,7 +474,7 @@ static const HelpLine controls[] = {
     {"F6", "单局和三关保存后返回大厅。"},
     {"大厅", "D 每日  T 限时  L 教学"},
     {"", "C 续玩  P 玩家  R 回放"},
-    {"指令", "按 / 打开指令栏，再回车执行。"},
+    {"指令", "按 / 后点击或键入，回车执行。"},
     {"", "HINT HELP TABLE STATUS"},
     {"", "RESTART MENU SAVE END"},
     {"音画", "F7 动效、F8 音乐、F9 音效。"},
@@ -555,13 +560,12 @@ static void hex_page(const TuiApp *a, Layout l)
 {
     TcRect b = l.body;
     int wide = b.w >= 68 && b.h >= 18;
-    int x = b.x + (wide ? 2 : 0);
+    int x = b.x;
     int width = wide ? b.w * 55 / 100 : b.w;
     int y = b.y + 2;
     int n = a->table_hex;
     int cols = wide ? 4 : 8;
     int height = wide ? 3 : b.h >= 14 ? 2 : 1;
-    int col_w = (width - (cols - 1)) / cols;
     int i;
     char bits[5];
     for (i = 0; i < 4; i++) { bits[i] = (char)('0' + ((n >> (3 - i)) & 1)); }
@@ -570,13 +574,15 @@ static void hex_page(const TuiApp *a, Layout l)
     for (i = 0; i < 16; i++) {
         char label[12];
         snprintf(label, sizeof(label), "%c", HEX_POOL[i]);
-        ui_button((TcRect){ x + (i % cols) * (col_w + 1), y + (i / cols) * height, col_w, height },
+        int left = (i % cols) * (width + 1) / cols;
+        int w = (i % cols + 1) * (width + 1) / cols - left - 1;
+        ui_button((TcRect){ x + left, y + (i / cols) * height, w, height },
                   A_TABLE_DIGIT + i, label, n == i ? BUTTON_PRIMARY : BUTTON_PLAIN);
     }
     if (wide) {
         int ox = x + width + 2;
         int ow = b.x + b.w - ox;
-        ui_panel((TcRect){ ox, y, ow, 12 }, " 数值 ", TC_CYAN);
+        ui_panel((TcRect){ ox, y, ow, 12 }, "进制转换", TC_CYAN);
         art_digit((TcRect){ ox + 1, y + 2, ow - 2, 4 }, HEX_POOL[n], TC_LILAC, TC_PANEL);
         tc_printf(ox + 3, y + 7, ow - 6, TC_PAPER, TC_PANEL, "HEX  %c", HEX_POOL[n]);
         tc_printf(ox + 3, y + 8, ow - 6, TC_PAPER, TC_PANEL, "DEC  %d", n);
@@ -613,7 +619,7 @@ static void status_page(const TuiApp *a, Layout l)
               s->attempts_used, s->max_attempts, s->hints_used, s->max_hints);
     tc_printf(b.x, b.y + 2, b.w, TC_SOFT, TC_BLACK, "已知 %s  ·  重复 %d  ·  用时 %d 秒", pattern, s->duplicate_count,
               ui_max(0, (int)difftime(time(NULL), s->start_time)));
-    tc_text(b.x, b.y + 3, b.w, TC_MUTED, TC_BLACK, "次数  猜测    每位反馈    正确/错位");
+    ui_history_head((TcRect){ b.x, b.y + 3, b.w, 1 }, TC_BLACK, 0);
     ui_history(a, (TcRect){ b.x, start, b.w, cap }, offset, 0);
     tc_text(b.x, b.y + b.h - 4, b.w, TC_MUTED, TC_BLACK, "候选字符 · 点表示已排除");
     ui_exclusions(a, (TcRect){ b.x, b.y + b.h - 3, b.w, 1 }, TC_BLACK);
@@ -625,33 +631,39 @@ static void status_page(const TuiApp *a, Layout l)
 static void settings_page(const TuiApp *a, Layout l)
 {
     TcRect b = l.body;
-    int width = ui_min(72, b.w), x = b.x + (b.w - width) / 2;
-    int tall = b.h >= 17, y = b.y + (tall ? 3 : 1);
-    int vy = y + (tall ? 4 : 2), my = vy + (tall ? 4 : 2);
+    int tall = b.h >= 17, h = tall ? 3 : 1;
+    int y = b.y + (b.h >= 18 ? 2 : 1);
+    int volume = y + h + 1;
+    int video = volume + (tall ? 3 : 2);
+    int theme = video + h + 1;
     const int audio_ids[] = { A_MUSIC, A_EFFECTS };
     const char *const audio_labels[] = { a->music_on ? "F8 音乐 开" : "F8 音乐 关", a->effects_on ? "F9 音效 开" : "F9 音效 关" };
     const int video_ids[] = { A_MOTION, A_FLASH };
     const char *const video_labels[] = { a->reduced ? "F7 动效 精简" : "F7 动效 完整", a->settings.flash ? "F 闪烁 开" : "F 闪烁 关" };
-    static const char *const themes[] = { "T  主题   ‹  蓝紫  ›", "T  主题   ‹  青绿  ›", "T  主题   ‹  黑白  ›" };
+    static const char *const names[] = { "蓝紫", "青绿", "黑白" };
     int i;
-    ui_title(l, "10", "声音与动效", "PREFERENCES");
-    ui_panel((TcRect){ x, y, width, tall ? 7 : 4 }, NULL, TC_CYAN);
-    ui_buttons((TcRect){ x + 1, y + tall, width - 2, tall ? 2 : 1 }, audio_ids, audio_labels, 2, -1);
-    ui_button((TcRect){ x + 1, vy, 5, 1 }, A_VOL_DOWN, "−", BUTTON_PLAIN);
-    ui_button((TcRect){ x + width - 6, vy, 5, 1 }, A_VOL_UP, "+", BUTTON_PLAIN);
-    tc_printf(x + 7, vy, 12, TC_PAPER, TC_PANEL, "音量 %d%%", a->settings.volume);
-    tc_meter(x + 19, vy, width - 26, a->settings.volume, 100, TC_CYAN, TC_GLOW2, TC_PANEL);
-    tc_center((TcRect){ x + 1, vy + 1, width - 2, 1 }, sound_available() ? TC_MUTED : TC_DANGER, TC_PANEL,
+    ui_title(l, "F10", "声音与动效", "PREFERENCES");
+    ui_buttons((TcRect){ b.x, y, b.w, h }, audio_ids, audio_labels, 2, -1);
+    ui_button((TcRect){ b.x, volume, 5, 1 }, A_VOL_DOWN, "−", BUTTON_PLAIN);
+    ui_button((TcRect){ b.x + b.w - 5, volume, 5, 1 }, A_VOL_UP, "+", BUTTON_PLAIN);
+    tc_printf(b.x + 7, volume, 12, TC_PAPER, TC_BLACK, "音量 %d%%", a->settings.volume);
+    tc_meter(b.x + 18, volume, b.w - 25, a->settings.volume, 100, TC_CYAN, TC_GLOW2, TC_BLACK);
+    tc_center((TcRect){ b.x, volume + 1, b.w, 1 }, sound_available() ? TC_MUTED : TC_DANGER, TC_BLACK,
               !sound_available() ? "未检测到可用音频设备" :
               sound_has_music() ? "双场景配乐与街机音效" : "仅音效，未载入课堂配乐");
-    ui_buttons((TcRect){ x, my, width, 1 }, video_ids, video_labels, 2, -1);
-    ui_button((TcRect){ x, my + 2, width, 1 }, A_THEME, themes[a->settings.theme], BUTTON_PRIMARY);
-    for (i = 0; i < width; ++i) {
-        tc_pixel(x + i, my + 3, 0x2501, tc_gradient(i, width), TC_BLACK);
+    ui_buttons((TcRect){ b.x, video, b.w, h }, video_ids, video_labels, 2, -1);
+    tc_printf(b.x, theme, b.w, TC_SOFT, TC_BLACK, "T  主题 · %s", names[a->settings.theme]);
+    for (i = 0; i < 3; ++i) {
+        int left = b.x + (b.w + 1) * i / 3;
+        int w = b.x + (b.w + 1) * (i + 1) / 3 - left - 1;
+        int selected = i == a->settings.theme;
+        char text[32];
+        snprintf(text, sizeof(text), "%s %s", selected ? "◆" : "◇", names[i]);
+        ui_button((TcRect){ left, theme + 1, w, h }, A_THEME_BLUE + i, text, selected ? BUTTON_PRIMARY : BUTTON_PLAIN);
     }
-    if (tall) {
-        tc_center((TcRect){ x, my + 4, width, 1 }, TC_SOFT, TC_BLACK,
-                  !a->profile->slot ? "访客设置仅本次生效" : "设置跟随当前玩家 · 精简动效会关闭闪烁");
+    if (theme + h + 2 < b.y + b.h - 1) {
+        tc_center((TcRect){ b.x, theme + h + 2, b.w, 1 }, TC_MUTED, TC_BLACK,
+                  !a->profile->slot ? "访客设置仅本次生效" : "设置跟随当前玩家保存");
     }
     ui_back(l);
 }
@@ -698,11 +710,34 @@ static void confirm_page(const TuiApp *a, Layout l)
     ui_buttons((TcRect){ x + 2, y + 5, width - 4, 1 }, ids, labels, save ? 3 : 2, 0);
 }
 
+/* Fit both visible content and scrolling to the same column widths. */
+static Layout page_layout(const TuiApp *a, Layout l)
+{
+    switch (a->view) {
+        case V_DIFFICULTY: return ui_fit(l, 86, 21);
+        case V_NAME: return ui_fit(l, 58, 16);
+        case V_ROUTE: return ui_fit(l, 78, 17);
+        case V_DUEL_INTRO: case V_HANDOFF: return ui_fit(l, 84, 19);
+        case V_DUEL_END: return ui_fit(l, 86, 16);
+        case V_LEADERS: return ui_fit(l, 88, 19);
+        case V_ARCHIVE: {
+            int step = l.body.w < 66 ? 2 : 1;
+            return ui_fit(l, 94, ui_max(13, a->replay_count * step + 4));
+        }
+        case V_PLAYBACK: return ui_fit(l, 76, 23);
+        case V_PROFILE: return ui_fit(l, 94, l.body.w >= 80 ? 21 : 15);
+        case V_HELP: return ui_fit(l, 68, 27);
+        case V_TABLE: return ui_fit(l, 78, l.body.w >= 68 ? 18 : 13);
+        case V_STATUS: return ui_fit(l, 54, ui_max(12, a->game.history_count + 8));
+        case V_SETTINGS: return ui_fit(l, 68, 20);
+        default: return l;
+    }
+}
+
 int ui_max_scroll(const TuiApp *a)
 {
-    int width = tc_width(), height = tc_height();
-    int body_w = width - (width >= 78 ? 6 : 2);
-    int body_h = height - (height < 22 ? 3 : 4) - 2;
+    TcRect b = page_layout(a, ui_layout()).body;
+    int body_w = b.w, body_h = b.h;
     int count = 0, capacity = 0;
     if (a->view == V_HELP) {
         const HelpLine *lines;
@@ -723,6 +758,7 @@ int ui_max_scroll(const TuiApp *a)
 
 void ui_pages(const TuiApp *a, Layout l)
 {
+    l = page_layout(a, l);
     switch (a->view) {
         case V_DIFFICULTY: difficulty_page(a, l); break;
         case V_NAME: name_page(a, l); break;

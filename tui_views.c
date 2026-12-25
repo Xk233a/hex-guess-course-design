@@ -7,6 +7,16 @@
 int ui_min(int a, int b) { return a < b ? a : b; }
 int ui_max(int a, int b) { return a > b ? a : b; }
 
+Layout ui_fit(Layout l, int width, int height)
+{
+    int w = ui_min(l.body.w, width), h = ui_min(l.body.h, height);
+    l.body.x += (l.body.w - w) / 2;
+    l.body.y += (l.body.h - h) / 2;
+    l.body.w = w;
+    l.body.h = h;
+    return l;
+}
+
 void ui_tag(int x, int y, int w, const char *label, int fg, int bg)
 {
     if (w < 1) { return; }
@@ -14,12 +24,28 @@ void ui_tag(int x, int y, int w, const char *label, int fg, int bg)
     tc_center((TcRect){ x, y, w, 1 }, fg, bg, label);
 }
 
+/* Half-block padding separates adjacent rows without reducing their hit areas.
+   TC_FOCUS denotes the whole focus ramp. Labels keep the local background. */
+void ui_surface(TcRect r, int color)
+{
+    int i, inset = r.h >= 3;
+    if (r.h <= 0 || r.w <= 0) { return; }
+    for (i = 0; i < r.w; ++i) {
+        int shade = color == TC_FOCUS ? TC_FOCUS + i * 15 / ui_max(1, r.w - 1) : color;
+        tc_fill((TcRect){ r.x + i, r.y + inset, 1, r.h - inset * 2 }, ' ', shade, shade);
+        if (inset && i && i < r.w - 1) {
+            tc_pixel(r.x + i, r.y, 0x2584, shade, TC_KEEP_BG);
+            tc_pixel(r.x + i, r.y + r.h - 1, 0x2580, shade, TC_KEEP_BG);
+        }
+    }
+}
+
 void ui_panel(TcRect rect, const char *label, int edge)
 {
     tc_fill(rect, ' ', TC_PANEL, TC_PANEL);
     if (label && rect.w > 4) {
-        tc_text(rect.x + 1, rect.y, rect.w - 2, edge, TC_PANEL, label);
-        if (rect.h > 2) { tc_line(rect.x + 1, rect.y + 1, rect.w - 2, 0x2500, TC_EDGE, TC_PANEL); }
+        tc_pixel(rect.x, rect.y, 0x2503, edge, TC_PANEL);
+        tc_text(rect.x + 2, rect.y, rect.w - 3, edge == TC_EDGE ? TC_SOFT : edge, TC_PANEL, label);
     }
 }
 
@@ -29,28 +55,30 @@ void ui_title(Layout l, const char *index, const char *title, const char *detail
     int start;
     ui_tag(b.x, b.y, 5, index, TC_LILAC, TC_INDIGO);
     start = tc_text(b.x + 7, b.y, b.w - 7, TC_WHITE, TC_BLACK, title);
-    if (detail && !l.compact && b.w - start >= 26) {
-        tc_text(b.x + 9 + start, b.y, b.w - start - 9, TC_MUTED, TC_BLACK, detail);
+    if (detail && !l.compact && b.w - start >= 20) {
+        int x = b.x + ui_max(start + 10, b.w - tc_text_width(detail));
+        tc_text(x, b.y, b.x + b.w - x, TC_MUTED, TC_BLACK, detail);
     }
 }
 
 void ui_button(TcRect r, int id, const char *label, enum ButtonStyle style)
 {
     int state = style == BUTTON_DISABLED ? 0 : tc_target(r, id);
-    int bg = style == BUTTON_PRIMARY ? TC_INDIGO : TC_BLACK;
-    int fg = TC_PAPER;
-    int border = TC_GLOW2;
-    if (style == BUTTON_PRIMARY) { fg = TC_LILAC; bg = TC_INDIGO; border = TC_CYAN; }
-    if (style == BUTTON_DANGER) { fg = TC_DANGER; bg = TC_WINE; border = TC_DANGER; }
-    if (style == BUTTON_DISABLED) { fg = TC_MUTED; border = TC_GLOW0; }
-    if (state >= 2) { bg = TC_PANEL; fg = TC_WHITE; border = TC_BRIGHT; }
-    if (state == 3) { bg = TC_INDIGO; fg = TC_LILAC; border = TC_LILAC; }
-    if (state == 1) { fg = TC_LILAC; border = TC_CYAN; }
+    int bg = style == BUTTON_PRIMARY ? TC_INDIGO : style == BUTTON_KEY ? TC_RAISED :
+             style == BUTTON_PLAIN ? TC_PANEL : TC_COAL;
+    int fg = style == BUTTON_PRIMARY ? TC_BRIGHT : style == BUTTON_DISABLED ? TC_MUTED :
+             style == BUTTON_QUIET ? TC_SOFT : TC_PAPER;
     if (r.w < 1 || r.h < 1) { return; }
-    tc_fill(r, ' ', bg, bg);
-    tc_center(r, fg, bg, label);
-    if (state && r.w >= tc_text_width(label) + 3) {
-        tc_pixel(r.x, r.y + (r.h - 1) / 2, '>', border, bg);
+    if (style == BUTTON_EXACT) { bg = TC_JADE; fg = TC_MINT; }
+    if (style == BUTTON_PARTIAL) { bg = TC_INDIGO; fg = TC_LILAC; }
+    if (style == BUTTON_EXCLUDED) { bg = TC_COAL; fg = TC_MUTED; }
+    if (state == 1) { bg = TC_FOCUS; fg = TC_BLACK; }
+    if (state == 2) { bg = TC_INDIGO; fg = TC_WHITE; }
+    if (state == 3) { bg = TC_BRIGHT; fg = TC_BLACK; }
+    ui_surface(r, bg);
+    tc_center(r, fg, TC_KEEP_BG, label);
+    if (state && r.w >= tc_text_width(label) + 4) {
+        tc_pixel(r.x + 1, r.y + (r.h - 1) / 2, 0x203a, state == 2 ? TC_CYAN : fg, TC_KEEP_BG);
     }
 }
 
@@ -59,15 +87,22 @@ void ui_buttons(TcRect row, const int *ids, const char *const *labels, int count
     int i, total = 0, x = row.x, extra;
     int available = row.w - (count - 1);
     if (count <= 0) { return; }
-    for (i = 0; i < count; i++) { total += tc_text_width(labels[i]) + 2; }
+    for (i = 0; i < count; i++) { total += tc_text_width(labels[i]); }
     extra = available - total;
     for (i = 0; i < count; i++) {
-        int width = extra >= 0 ? tc_text_width(labels[i]) + 2 + extra / count + (i < extra % count) :
+        int width = extra >= 0 ? tc_text_width(labels[i]) + extra / count + (i < extra % count) :
                     available / count + (i < available % count);
         enum ButtonStyle style = i == primary ? BUTTON_PRIMARY : ids[i] ? BUTTON_PLAIN : BUTTON_DISABLED;
         ui_button((TcRect){ x, row.y, width, row.h }, ids[i], labels[i], style);
         x += width + 1;
     }
+}
+
+TcRect ui_actions(Layout l)
+{
+    TcRect b = l.body;
+    int h = b.h >= 16 ? 3 : 1;
+    return (TcRect){ b.x, b.y + b.h - h, b.w, h };
 }
 
 void ui_back(Layout l)
@@ -94,31 +129,30 @@ static void header(const TuiApp *a, Layout l)
     int y = l.compact ? 0 : 1;
     int x = l.body.x;
     int right = x + l.body.w;
-    tc_line(0, y, l.width, ' ', TC_BLACK, TC_BLACK);
+    int audio = a->view != V_SETTINGS;
+    int space = l.body.w - (!audio ? 13 : l.width >= 82 ? 42 : l.width >= 56 ? 30 : 13);
+    tc_line(x, y, l.body.w, ' ', TC_BLACK, TC_BLACK);
     if (a->view == V_HOME) {
-        int space = l.body.w - (l.width >= 82 ? 42 : l.width >= 56 ? 30 : 13);
-        tc_printf(x, y, space, TC_SOFT, TC_BLACK, "◆ BEST %03d  %s", a->profile->best_score, a->profile->name);
-        tc_target((TcRect){ x, y, space, 1 }, A_PLAYERS);
+        int state = tc_target((TcRect){ x, y, space, 1 }, A_PLAYER_LINK);
+        const char *name = !a->profile->slot ? "访客" : a->profile->name[0] ? a->profile->name : "新玩家";
+        int w = tc_text(x + 3, y, space - 16, state ? TC_CYAN : TC_WHITE, TC_BLACK, name);
+        tc_pixel(x, y, 0x25c6, state ? TC_WHITE : TC_LILAC, TC_BLACK);
+        tc_printf(x + w + 5, y, space - w - 5, TC_MUTED, TC_BLACK, "最高 %03d", a->profile->best_score);
     } else if (a->mode == MODE_SPRINT && tui_base_view(a) == V_ARENA) {
         int seconds = sprint_remaining(&a->sprint, a->now);
-        tc_printf(x, y, 23, seconds <= 10 ? TC_DANGER : TC_CYAN, TC_BLACK, "◆ 剩余 %02d 秒", seconds);
+        tc_printf(x, y, space, seconds <= 10 ? TC_DANGER : TC_CYAN, TC_BLACK, "◆  剩余 %02d 秒", seconds);
     } else {
-        tc_text(x, y, 18, TC_CYAN, TC_BLACK, "◆  HEX GUESS");
+        tc_text(x, y, space, TC_LILAC, TC_BLACK, "◆  HEX GUESS");
     }
-    if (l.width >= 82) {
-        ui_button((TcRect){ right - 41, y, 13, 1 }, A_MUSIC, a->music_on ? "F8 音乐 开" : "F8 音乐 关", BUTTON_PLAIN);
-        ui_button((TcRect){ right - 27, y, 13, 1 }, A_EFFECTS, a->effects_on ? "F9 音效 开" : "F9 音效 关", BUTTON_PLAIN);
-    } else if (l.width >= 56) {
-        ui_button((TcRect){ right - 29, y, 7, 1 }, A_MUSIC, a->music_on ? "♫ 开" : "♫ 关", BUTTON_PLAIN);
-        ui_button((TcRect){ right - 21, y, 7, 1 }, A_EFFECTS, a->effects_on ? "♪ 开" : "♪ 关", BUTTON_PLAIN);
+    if (audio && l.width >= 82) {
+        ui_button((TcRect){ right - 41, y, 13, 1 }, A_MUSIC, a->music_on ? "F8 音乐 开" : "F8 音乐 关", BUTTON_QUIET);
+        ui_button((TcRect){ right - 27, y, 13, 1 }, A_EFFECTS, a->effects_on ? "F9 音效 开" : "F9 音效 关", BUTTON_QUIET);
+    } else if (audio && l.width >= 56) {
+        ui_button((TcRect){ right - 29, y, 8, 1 }, A_MUSIC, a->music_on ? "音乐 开" : "音乐 关", BUTTON_QUIET);
+        ui_button((TcRect){ right - 20, y, 8, 1 }, A_EFFECTS, a->effects_on ? "音效 开" : "音效 关", BUTTON_QUIET);
     }
-    ui_button((TcRect){ right - 12, y, 12, 1 }, A_SETTINGS, "F10 设置", BUTTON_PLAIN);
-    y++;
-    tc_line(x, y, l.body.w, 0x2500, TC_EDGE, TC_BLACK);
-    {
-        int i, n = ui_min(20, l.body.w / 3);
-        for (i = 0; i < n; ++i) { tc_pixel(x+i, y, 0x2501, tc_gradient(i, n), TC_BLACK); }
-    }
+    ui_button((TcRect){ right - 12, y, 12, 1 }, A_SETTINGS, audio ? "F10 设置" : "F10 返回", BUTTON_QUIET);
+    tc_line(x, y + 1, l.body.w, 0x2500, TC_GLOW0, TC_BLACK);
 }
 
 static void footer(const TuiApp *a, Layout l)
@@ -132,9 +166,11 @@ static void footer(const TuiApp *a, Layout l)
         return;
     }
     switch (a->view) {
-        case V_HOME: keys = "方向键 / 鼠标   Enter 开始   R 回放"; break;
+        case V_HOME: keys = l.width < 60 ? "方向键选择   Enter 确认   R 回放" :
+                     "方向键 / 鼠标  选择      Enter  确认      R  回放"; break;
         case V_ARENA:
-            keys = a->mode == MODE_LESSON ? "跟随示例   F4 提示   Esc 离开" :
+            keys = a->command_open ? "选择或键入   Enter 执行   Esc 取消" :
+                   a->mode == MODE_LESSON ? "跟随示例   F4 提示   Esc 离开" :
                    a->mode == MODE_SPRINT ? "Enter 提交   /END 结算   Esc 结束" :
                    tui_can_save(a) ? "Enter 提交   F6 存档   Esc 返回" : "Enter 提交   / 指令   Esc 返回";
             break;
@@ -154,96 +190,53 @@ static void footer(const TuiApp *a, Layout l)
         case V_TABLE: keys = "0–F 选择字符   Enter 确认   Esc 返回"; break;
         default: keys = "Enter 确认   Esc 返回"; break;
     }
-    tc_text(l.body.x, y + 1, l.body.w, TC_SOFT, TC_BLACK, keys);
+    tc_center((TcRect){ l.body.x, y + 1, l.body.w, 1 }, TC_MUTED, TC_BLACK, keys);
 }
 
 static void opening(const TuiApp *a, Layout l)
 {
     uint64_t age = a->now - a->opened_at;
-    int y = l.height >= 26 ? 2 : 1;
-    int x = l.body.x;
-    int width = l.body.w;
-    int meter_width = ui_min(58, width - 8);
     int reduced = a->reduced || !a->settings.flash;
-    int complete = ui_min(100, (int)(age * 100 / 2780));
-    int cy = l.height / 2 + (l.height >= 26 ? 1 : 0);
     int phase = reduced ? 3 : age < 430 ? 0 : age < 1020 ? 1 : age < 1710 ? 2 : 3;
-    int box = ui_min(width - 8, ui_min(48, l.height * 2 - 18));
-    int box_x = (l.width - box) / 2;
-    int box_y = cy - (l.height >= 26 ? 8 : 6);
+    int rise = phase < 2 ? 0 : phase == 3 ? 100 : (int)((age - 1020) * 100 / 690);
+    int reveal = 100 - (100 - rise) * (100 - rise) / 100;
+    int wide = l.width >= 62;
+    int w = wide ? ui_min(62, ui_max(39, l.width / 2 + (l.width >= 100 ? 4 : 0))) : ui_min(48, l.width - 4);
+    int h = ui_min(23, l.height - (l.height < 21 ? 2 : 4));
+    int x = wide ? (l.width - w) / 7 : (l.width - w) / 2, y = (l.height - h) / 2;
+    int logo_h = w >= 54 && h >= 18 ? 4 : 3;
+    int tile_w = ui_min(13, (w - 10) / 3);
+    int tile_h = h >= 17 ? 5 : 3;
+    int tile_y = y + (h + logo_h - tile_h - 1) / 2;
+    int span = tile_w * 3 + 4, at = x + (w - span) / 2;
     int i;
-    tc_target((TcRect){ 0, 0, l.width, l.height }, A_ADVANCE);
+    TcRect window = { 0, 0, l.width, l.height };
+    const char *status = phase == 0 ? "载入加密字符…" : phase == 1 ? "正在解码…" :
+                         phase == 2 ? "身份验证完成" : "欢迎回来";
     if (a->view == V_EXIT) {
-        tc_center((TcRect){ x, l.height / 2 - 1, width, 1 }, TC_LILAC, TC_BLACK, "◆  感谢游玩");
-        tc_center((TcRect){ x, l.height / 2 + 1, width, 1 }, TC_MUTED, TC_BLACK, "正在关闭解码终端");
-        tc_meter((l.width - meter_width) / 2, l.height / 2 + 3, meter_width,
-                 ui_max(0, 460 - (int)age), 460, TC_CYAN, TC_GLOW1, TC_BLACK);
+        tc_center(window, TC_LILAC, TC_BLACK, "◆  感谢游玩");
+        tc_meter((l.width - span) / 2, l.height / 2 + 2, span, ui_max(0, 460 - (int)age),
+                 460, TC_CYAN, TC_GLOW1, TC_BLACK);
         return;
     }
-    if (!reduced) {
-        int sweep = (int)((age / 24) % (uint64_t)(l.width + 28)) - 14;
-        int reveal = ui_min(l.width, (int)(age * (uint64_t)l.width / 920));
-        for (i = 0; i < l.width; ++i) {
-            int dist = i - sweep;
-            if (dist >= -2 && dist <= 2) {
-                tc_pixel(i, (int)((age / 46 + (uint64_t)i * 3) % (uint64_t)(l.height - 5)) + 2,
-                         dist ? 0x00b7 : 0x2588, dist ? TC_GLOW2 : TC_CYAN, TC_BLACK);
-            } else if (i < reveal && ((i * 17 + (int)(age / 13)) % 23) < 3) {
-                int py = 2 + (i * 7 + (int)(age / 31)) % (l.height - 6);
-                tc_pixel(i, py, 0x00b7, TC_GLOW0, TC_BLACK);
-            }
-        }
-        art_trace((TcRect){ x + 2, l.height - 11, width - 4, 5 }, age, 0);
+    tc_target(window, A_ADVANCE);
+    art_scene(window, wide ? x + w + 1 : 0, wide ? reveal : 0, HEROINE_IDLE, age, reduced);
+    tc_fill((TcRect){ x, y, w, h }, ' ', TC_BLACK, TC_BLACK);
+    tc_center((TcRect){ x, y + 1, w, 1 }, TC_MUTED, TC_BLACK, "ARCADE SYSTEM");
+    art_wordmark((TcRect){ x, y + (h >= 18 ? 3 : 2), w, logo_h }, age, reduced);
+    for (i = 0; i < 3; i++) {
+        int fixed = reduced || age >= (uint64_t)(1020 + 155 * i);
+        int color = fixed ? tc_gradient(i, 3) : phase ? art_pulse((int)(age / 58) + i * 3) : TC_MUTED;
+        char digit = fixed ? "1F2"[i] : HEX_POOL[(age / (phase == 0 ? 85 : 38) + i * 5) % 16];
+        TcRect tile = { at + i * (tile_w + 2), tile_y, tile_w, tile_h };
+        tc_fill(tile, ' ', TC_PANEL, TC_PANEL);
+        art_digit(tile, digit, color, TC_PANEL);
     }
-    if (l.height >= 16 && l.width >= 40) {
-        int frame = phase == 0 ? ui_min(100, (int)(age * 100 / 430)) :
-                    phase == 1 ? 100 : phase == 2 ? ui_min(100, (int)((age - 1020) * 100 / 690)) : 100;
-        int gap = box >= 36 ? 3 : 2;
-        int tile_w = (box - gap * 2 - 2) / 3;
-        int tile_h = l.height >= 26 ? 8 : 6;
-        const char *status = phase == 0 ? "载入加密字符..." : phase == 1 ? "正在解码..." :
-                             phase == 2 ? "身份验证完成" : "PRESS ANY KEY";
-        tc_center((TcRect){ x, cy - (l.height >= 26 ? 13 : 10), width, 1 },
-                  TC_CYAN, TC_BLACK, "ARCADE SYSTEM  /  STARTUP");
-        for (i = 0; i < 3; ++i) {
-            int tx = box_x + 1 + i * (tile_w + gap);
-            int digit_color = phase == 0 ? TC_GLOW2 : phase == 1 ? art_pulse((int)(age / 50) + i * 3) :
-                              phase == 2 && frame < 42 ? TC_GLOW3 : i == 1 ? TC_BRIGHT : TC_CYAN;
-            char digit = phase == 0 ? HEX_POOL[(age / 58 + (uint64_t)i * 5) % 16] :
-                         phase == 1 ? HEX_POOL[(age / (i + 2) + (uint64_t)i * 7) % 16] :
-                         phase == 2 && frame < 42 ? HEX_POOL[(age / 36 + (uint64_t)i * 4) % 16] :
-                         "1F2"[i];
-            tc_box((TcRect){ tx, box_y, tile_w, tile_h }, digit_color, TC_PANEL);
-            art_digit((TcRect){ tx + 1, box_y + 1, tile_w - 2, tile_h - 2 },
-                      digit, digit_color, TC_PANEL);
-        }
-        tc_line(box_x, box_y + tile_h + 1, box, 0x2500, TC_GLOW1, TC_BLACK);
-        for (i = 0; i < 4; ++i) {
-            int px = box_x + (int)((age / 8 + (uint64_t)i * 11) % (uint64_t)ui_max(1, box));
-            tc_pixel(px, box_y + tile_h + 1, 0x2588, art_pulse((int)(age / 40) + i * 2), TC_BLACK);
-        }
-        tc_center((TcRect){ x, cy, width, 1 }, phase == 3 ? TC_WHITE : TC_LILAC,
-                  TC_BLACK, status);
-        if (phase >= 2) {
-            int h = l.height >= 26 ? 8 : 5;
-            int w = ui_min(20, ui_min(width / 4, h * 2));
-            if (w >= 8) {
-                int progress = phase == 2 ? (int)((age - 1020) * 100 / 690) : 100;
-                if (progress < 32 && !reduced) { w = w * ui_max(32, progress) / 100; }
-                art_companion((TcRect){ l.width - l.body.x - w, cy - h / 2 - 1, w, h },
-                              TC_BLACK, phase == 3 ? HEROINE_IDLE : HEROINE_SCAN);
-            }
-        }
-    } else {
-        y += art_wordmark((TcRect){ x, y, width, 3 }, age, reduced);
-        tc_center((TcRect){ x, y + 1, width, 1 }, TC_LILAC, TC_BLACK, "正在启动 HEX GUESS");
-    }
-    y += art_wordmark((TcRect){ x, l.height - 7, width, 3 }, age, reduced);
-    tc_meter((l.width - meter_width) / 2, l.height - 4, meter_width, complete, 100, TC_CYAN, TC_GLOW1, TC_BLACK);
-    tc_center((TcRect){ 0, l.height - 3, l.width, 1 }, TC_MUTED, TC_BLACK,
-              phase >= 3 ? "DECRYPT COMPLETE  ·  欢迎回来" : "正在建立安全连接");
-    ui_button((TcRect){ (l.width - 22) / 2, l.height - 2, 22, 1 }, A_ADVANCE,
-              phase >= 3 ? "PRESS ANY KEY" : "ESC  SKIP INTRO", BUTTON_PLAIN);
+    tc_center((TcRect){ x, tile_y + tile_h + (h >= 19), w, 1 }, TC_PAPER, TC_BLACK, status);
+    tc_meter(at, y + h - 4, span, reduced ? 100 : ui_min(100, (int)(age * 100 / 1710)),
+             100, TC_CYAN, TC_GLOW1, TC_BLACK);
+    ui_button((TcRect){ x + (w - 22) / 2, y + h - 2, 22, 1 }, A_ADVANCE,
+              phase == 3 ? "PRESS ANY KEY" : "按任意键跳过", BUTTON_PLAIN);
 }
 
 static const char *const menu_name[10] = {
@@ -251,68 +244,90 @@ static const char *const menu_name[10] = {
     "榜单与回放", "十六进制表", "玩法说明", "个人档案", "经典 HEX"
 };
 
-static void menu_chip(TcRect box, int item)
+static const char *const menu_hint[10] = {
+    "结束本次游玩", "从 0 到 9，猜一个数字", "猜出 3 位不重复的十六进制密码", "连闯三关，共享一枚复活币",
+    "同屏轮流猜，单场或三局两胜", "按玩法查看排行与逐步回放", "查看十六进制、十进制与二进制",
+    "操作、规则与计分方式", "战绩、段位与成就", "8 次机会，只有位置正确才计数"
+};
+
+static int menu_item(TcRect box, int item)
 {
     int state = tc_target(box, A_MENU_NUM + item);
-    int x = box.x, y = box.y + (box.h-1)/2;
-    int pad = box.w >= 20 ? 2 : 1;
-    if (state) {
-        int i;
-        for (i = 0; i < box.w; ++i) {
-            int shade = TC_FOCUS + i * 15 / (box.w-1);
-            tc_pixel(x+i, y, ' ', shade, shade);
-        }
-        tc_pixel(x, y, 0x258c, TC_CYAN, TC_KEEP_BG);
-        if (box.w >= 19) { tc_pixel(x+box.w-2, y, '>', TC_BRIGHT, TC_KEEP_BG); }
+    int y = box.y + (box.h - 1) / 2;
+    int pad = box.w >= 23 ? 2 : 1;
+    int bright = state == 1 || state == 3;
+    int fg = bright ? TC_BLACK : state ? TC_WHITE : item ? TC_PAPER : TC_SOFT;
+    char key[2] = { (char)('0' + item), 0 };
+    ui_surface(box, state == 1 ? TC_FOCUS : state == 3 ? TC_BRIGHT : state ? TC_INDIGO : TC_PANEL);
+    ui_tag(box.x + pad, y, 3, key, bright ? TC_WHITE : TC_LILAC, bright ? TC_INDIGO : TC_RAISED);
+    tc_text(box.x + pad + 4, y, box.w - pad - 4, fg, TC_KEEP_BG, menu_name[item]);
+    if (state && box.w >= 18) { tc_pixel(box.x + box.w - 2, y, 0x203a, fg, TC_KEEP_BG); }
+    return state;
+}
+
+static void dock(TcRect r)
+{
+    static const int ids[] = { A_DAILY, A_SPRINT, A_LESSON, A_RESUME, A_PLAYERS };
+    static const char *const compact[] = { "D 每日", "T 限时", "L 教学", "C 续玩", "P 玩家" };
+    static const char *const labels[] = { "D 每日挑战", "T 限时连胜", "L 新手教学", "C 存档续玩", "P 切换玩家" };
+    int i;
+    for (i = 0; i < 5; i++) {
+        int left = r.x + (r.w + 1) * i / 5, right = r.x + (r.w + 1) * (i + 1) / 5;
+        ui_button((TcRect){ left, r.y, right - left - 1, r.h }, ids[i],
+                  r.w >= 60 ? labels[i] : compact[i], BUTTON_QUIET);
     }
-    tc_pixel(x+pad, y, '0' + item, state ? TC_BRIGHT : TC_GLOW5, TC_KEEP_BG);
-    tc_text(x+pad+3, y, box.w-pad-3, state ? TC_WHITE : TC_PAPER, TC_KEEP_BG, menu_name[item]);
 }
 
 static void home(const TuiApp *a, Layout l)
 {
-    static const int grid[] = { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9 };
     TcRect b = l.body;
-    int portrait = b.w >= 52 ? ui_min(82, ui_min(b.w - 36, b.w * 48 / 100)) : 0;
-    int free_w = b.w - (portrait ? portrait + 3 : 0);
-    int menu_w = ui_min(free_w, 54);
-    int x = b.x + (free_w - menu_w) / 2;
-    int col_w = (menu_w - 3) / 2;
-    int spacing = b.h >= 29 ? 3 : 2;
-    int title_h = b.h >= 15 ? (menu_w >= 50 ? 4 : 3) : 1;
-    int gap = b.h >= 22 ? 3 : b.h >= 17 ? 2 : 1;
-    int content_h = title_h + gap + 4*spacing + 1;
-    int y = b.y + (b.h - content_h) / 2;
+    int reduced = a->reduced || !a->settings.flash;
+    int portrait = b.w >= 54 ? ui_min(b.w - 39, b.w * 44 / 100) : 0;
+    int gap = portrait ? (b.w >= 106 ? 5 : 3) : 0;
+    int menu = ui_min(64, b.w - portrait - gap);
+    int width = menu + gap + portrait;
+    int x = b.x + (b.w - width) / 2;
+    int split = menu >= 44 ? 2 : 1;
+    int col = (menu - split) / 2;
+    int dock_h = b.h >= 26 ? 3 : 1;
+    int dock_y = l.height - 1 - dock_h - (b.h >= 18);
+    int room = dock_y - b.y - (b.h >= 14);
+    int title = room >= 13 ? (menu >= 50 && room >= 14 ? 4 : 3) : 1;
+    int hint = room >= title + 12;
+    int spacing = room >= title + 18 ? (room >= title + 24 ? 4 : 3) : 2;
+    int row_h = spacing < 3 ? 1 : 3;
+    int menu_h = 4 * spacing + row_h;
+    int divider = ui_min(hint ? 5 : 2, room - title - menu_h);
+    int content = title + divider + menu_h;
+    int y = b.y + (room - content) / 2;
+    int selected = a->focus - A_MENU_NUM;
     int i;
-    art_wordmark((TcRect){ x, y, menu_w, title_h }, a->now, a->reduced || !a->settings.flash);
-    y += title_h + gap;
+    art_wordmark((TcRect){ x, y, menu, title }, a->now, reduced);
     for (i = 0; i < 10; i++) {
-        int row = y + (i%5)*spacing;
-        menu_chip((TcRect){ x + (i/5)*(col_w+3), row, col_w, 1 }, grid[i]);
+        int row = y + title + divider + (i % 5) * spacing;
+        TcRect item = { x + (i / 5) * (col + split), row, i < 5 ? col : menu - split - col, row_h };
+        if (menu_item(item, i) >= 2) { selected = i; }
     }
-    {
-        const int ids[] = { A_DAILY, A_SPRINT, A_LESSON, A_RESUME, A_PLAYERS };
-        const char *const compact[] = { "D 每日", "T 限时", "L 教学", "C 续玩", "P 玩家" };
-        const char *const labels[] = { "D 每日挑战", "T 限时连胜", "L 新手教学", "C 存档续玩", "P 切换玩家" };
-        int width = ui_min(b.w, 86), at = b.x + (b.w - width) / 2;
-        for (i = 0; i < 5; i++) {
-            int left = at + width * i / 5, right = at + width * (i + 1) / 5;
-            TcRect button = { left, l.height - 2, right - left - 1, 1 };
-            int state = tc_target(button, ids[i]);
-            ui_tag(left, button.y, button.w, width >= 60 ? labels[i] : compact[i],
-                   state ? TC_WHITE : TC_CYAN, state ? TC_INDIGO : TC_COAL);
-        }
+    if (hint) {
+        const char *text = selected >= 0 && selected < 10 ? menu_hint[selected] : "选择玩法，开始游戏";
+        tc_center((TcRect){ x, y + title + (divider - 1) / 2, menu, 1 }, TC_SOFT, TC_BLACK, text);
     }
     if (portrait) {
-        TcRect r = { b.x + b.w - portrait, b.y, portrait, b.h };
+        int h = ui_min(room, ui_min(portrait * 3 / 4, ui_max(content, 19) + ui_max(4, (room - content) * 2 / 3)));
+        TcRect r = { x + menu + gap, b.y + (room - h) / 2, portrait, h };
         int state = tc_target(r, A_GREET);
         int greet = a->greet_at && a->now - a->greet_at < 1250;
-        art_heroine(r, TC_BLACK, greet ? HEROINE_GREET : state ? HEROINE_SCAN : HEROINE_IDLE,
-                    a->now, a->reduced || !a->settings.flash);
+        art_scene(r, 0, 100, greet ? HEROINE_GREET : state ? HEROINE_SCAN : HEROINE_IDLE, a->now, reduced);
     }
+    dock((TcRect){ x, dock_y, width, dock_h });
 }
 
-void tui_draw(const TuiApp *a)
+int ui_has_room(void)
+{
+    return tc_width() >= 40 && tc_height() >= 16;
+}
+
+Layout ui_layout(void)
 {
     Layout l;
     int margin, top;
@@ -322,12 +337,20 @@ void tui_draw(const TuiApp *a)
     top = l.compact ? 3 : 4;
     margin = l.width >= 78 ? 3 : 1;
     l.body = (TcRect){ margin, top, l.width - margin * 2, l.height - top - 2 };
-    if (l.width < 40 || l.height < 16) {
-        tc_center((TcRect){ 0, l.height / 2 - 1, l.width, 1 }, TC_CYAN, TC_BLACK, "HEX GUESS");
-        tc_center((TcRect){ 0, l.height / 2 + 1, l.width, 1 }, TC_PAPER, TC_BLACK, "请扩大窗口至 40×16");
+    return l;
+}
+
+void tui_draw(const TuiApp *a)
+{
+    Layout l = ui_layout();
+    if (!ui_has_room()) {
+        const char *prompt = l.width >= 18 ? "请扩大窗口至 40×16" : "40×16";
+        if (l.height >= 4 && l.width >= 9) {
+            tc_center((TcRect){ 0, l.height / 2 - 1, l.width, 1 }, TC_CYAN, TC_BLACK, "HEX GUESS");
+        }
+        tc_center((TcRect){ 0, l.height / 2 + (l.height >= 4), l.width, 1 }, TC_PAPER, TC_BLACK, prompt);
         return;
     }
-    tc_fill((TcRect){ 0, 0, l.width, l.height }, ' ', TC_BLACK, TC_BLACK);
     if (a->view == V_INTRO || a->view == V_EXIT) {
         opening(a, l);
         return;
