@@ -478,7 +478,8 @@ static const HelpLine controls[] = {
     {"", "HINT HELP TABLE STATUS"},
     {"", "RESTART MENU SAVE END"},
     {"音画", "F7 动效、F8 音乐、F9 音效。"},
-    {"设置", "F10 设置，T 换主题，F 切换闪烁。"}
+    {"设置", "F10 设置，T 换主题，F 切换闪烁。"},
+    {"昼夜", "大厅或设置按 M，或点顶部按钮。"}
 };
 
 static const HelpLine rules[] = {
@@ -628,21 +629,40 @@ static void status_page(const TuiApp *a, Layout l)
     ui_back(l);
 }
 
+static void preference_row(TcRect r, const char *label, const char *const *names,
+                           int count, int first, int selected)
+{
+    int i, indent = r.w >= 48 ? 12 : 8;
+    tc_text(r.x, r.y + r.h / 2, indent, TC_SOFT, TC_BLACK, label);
+    r.x += indent;
+    r.w -= indent;
+    for (i = 0; i < count; ++i) {
+        int left = r.x + (r.w + 1) * i / count;
+        int w = r.x + (r.w + 1) * (i + 1) / count - left - 1;
+        char text[32];
+        snprintf(text, sizeof(text), "%s %s", i == selected ? "◆" : "◇", names[i]);
+        ui_button((TcRect){ left, r.y, w, r.h }, first + i, text, i == selected ? BUTTON_PRIMARY : BUTTON_PLAIN);
+    }
+}
+
 static void settings_page(const TuiApp *a, Layout l)
 {
     TcRect b = l.body;
-    int tall = b.h >= 17, h = tall ? 3 : 1;
-    int y = b.y + (b.h >= 18 ? 2 : 1);
-    int volume = y + h + 1;
-    int video = volume + (tall ? 3 : 2);
-    int theme = video + h + 1;
+    int h = b.h >= 17 ? 3 : 1, option_h = b.h >= 15 ? 3 : 1;
+    /* Title, volume and device lines, section gap and back row are fixed. */
+    int spare = b.h - (5 + 2 * h + 2 * option_h);
+    int y = b.y + 1 + (spare >= 2);
+    int volume = y + h + (spare >= 1);
+    int video = volume + 2 + (spare >= 3);
+    int mode = video + h + 1;
+    int theme = mode + option_h + (spare >= 4);
     const int audio_ids[] = { A_MUSIC, A_EFFECTS };
     const char *const audio_labels[] = { a->music_on ? "F8 音乐 开" : "F8 音乐 关", a->effects_on ? "F9 音效 开" : "F9 音效 关" };
     const int video_ids[] = { A_MOTION, A_FLASH };
     const char *const video_labels[] = { a->reduced ? "F7 动效 精简" : "F7 动效 完整", a->settings.flash ? "F 闪烁 开" : "F 闪烁 关" };
+    static const char *const modes[] = { "黑夜模式", "白天模式" };
     static const char *const names[] = { "蓝紫", "青绿", "黑白" };
-    int i;
-    ui_title(l, "F10", "声音与动效", "PREFERENCES");
+    ui_title(l, "F10", "外观、声音与动效", "PREFERENCES");
     ui_buttons((TcRect){ b.x, y, b.w, h }, audio_ids, audio_labels, 2, -1);
     ui_button((TcRect){ b.x, volume, 5, 1 }, A_VOL_DOWN, "−", BUTTON_PLAIN);
     ui_button((TcRect){ b.x + b.w - 5, volume, 5, 1 }, A_VOL_UP, "+", BUTTON_PLAIN);
@@ -652,19 +672,10 @@ static void settings_page(const TuiApp *a, Layout l)
               !sound_available() ? "未检测到可用音频设备" :
               sound_has_music() ? "双场景配乐与街机音效" : "仅音效，未载入课堂配乐");
     ui_buttons((TcRect){ b.x, video, b.w, h }, video_ids, video_labels, 2, -1);
-    tc_printf(b.x, theme, b.w, TC_SOFT, TC_BLACK, "T  主题 · %s", names[a->settings.theme]);
-    for (i = 0; i < 3; ++i) {
-        int left = b.x + (b.w + 1) * i / 3;
-        int w = b.x + (b.w + 1) * (i + 1) / 3 - left - 1;
-        int selected = i == a->settings.theme;
-        char text[32];
-        snprintf(text, sizeof(text), "%s %s", selected ? "◆" : "◇", names[i]);
-        ui_button((TcRect){ left, theme + 1, w, h }, A_THEME_BLUE + i, text, selected ? BUTTON_PRIMARY : BUTTON_PLAIN);
-    }
-    if (theme + h + 2 < b.y + b.h - 1) {
-        tc_center((TcRect){ b.x, theme + h + 2, b.w, 1 }, TC_MUTED, TC_BLACK,
-                  !a->profile->slot ? "访客设置仅本次生效" : "设置跟随当前玩家保存");
-    }
+    preference_row((TcRect){ b.x, mode, b.w, option_h }, "M  昼夜", modes, 2, A_NIGHT, a->settings.light);
+    preference_row((TcRect){ b.x, theme, b.w, option_h }, "T  主题", names, 3, A_THEME_BLUE, a->settings.theme);
+    tc_text(b.x + b.w - 20, b.y + b.h - 1, 20, TC_MUTED, TC_BLACK,
+            !a->profile->slot ? "访客设置仅本次生效" : "设置跟随当前玩家保存");
     ui_back(l);
 }
 

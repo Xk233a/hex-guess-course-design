@@ -212,9 +212,10 @@ static int portrait_pixel(const Portrait *p, int x, int y, int blink, int bg)
     return portrait_color(index, bg);
 }
 
-/* Draw two square pixels per cell. A column has the same roofline at every
-   frame, so only the starlight, comet and blinking eyes need to be repainted. */
-static int skyline(int x, int y, int h, int near)
+/* Draw two square pixels per cell. Buildings stay fixed as the sky moves. */
+typedef struct { int w, h, orb_x, day, drift; } Sky;
+
+static int skyline(int x, int y, int h, int near, int day)
 {
     int width = near ? 6 : 4;
     uint32_t seed = scatter((uint32_t)(x / width + (near ? 139 : 311)));
@@ -222,29 +223,51 @@ static int skyline(int x, int y, int h, int near)
     int col = x % width, row = y - roof;
     if (row < 0) {
         if (col == 1 && (seed & 4) && row >= -3) {
-            return row == -3 ? TC_LILAC : TC_CITY + (near ? 1 : 5);
+            return row == -3 && !day ? TC_LILAC : TC_CITY + (near ? 1 : 5);
         }
         return -1;
     }
     if (col % 2 && col < width - 1 && row % 3 == 1 &&
         (scatter(seed + (uint32_t)(row * 7 + col)) & 3) == 1) {
+        if (day) { return near ? TC_CITY + 5 : TC_SKY + 15; }
         return near ? TC_GLOW4 : TC_SKY + 19;
     }
     return TC_CITY + (near ? 0 : 4) + (int)(seed % 3);
 }
 
-static int twilight(int x, int y, int w, int h, int moon_x)
+/* Two staggered cloud banks, sampled identically through portrait cutouts. */
+static int cloud_pixel(int x, int y, int h, int drift)
 {
+    static const char *const cloud[] = {
+        "      ###       ", "     #####  ##  ", "  ############# ", "#########....###", "   .........    "
+    };
+    int scale = h >= 72 ? 2 : 1;
+    int low = y >= h / 3;
+    int row = y - h * (low ? 42 : 8) / 100;
+    int col;
+    if (row < 0 || row >= 5 * scale) { return -1; }
+    col = (x / scale + 36 - drift + (low ? 4 : 14)) % 36;
+    if (col >= 16 || cloud[row / scale][col] == ' ') { return -1; }
+    return cloud[row / scale][col] == '#' ? TC_BLACK : TC_SKY + 17;
+}
+
+static int sky_pixel(const Sky *s, int x, int y)
+{
+    int w = s->w, h = s->h;
     int size = min_int(w, h);
-    int dx = x - moon_x, dy = y - h * 31 / 100;
+    int dx = x - s->orb_x, dy = y - h * (s->day ? 27 : 31) / 100;
     int d2 = dx * dx + dy * dy;
-    int radius = max_int(3, size * 19 / 100);
+    int radius = max_int(3, size * (s->day ? 15 : 19) / 100);
     int sky = min_int(23, (y * 29 + x * 2 * h / w) / h);
     int color;
     if (y >= h / 2) {
-        color = skyline(x, y, h, 1);
+        color = skyline(x, y, h, 1, s->day);
         if (color >= 0) { return color; }
-        color = skyline(x + 7, y, h, 0);
+        color = skyline(x + 7, y, h, 0, s->day);
+        if (color >= 0) { return color; }
+    }
+    if (s->day) {
+        color = cloud_pixel(x, y, h, s->drift);
         if (color >= 0) { return color; }
     }
     if (d2 < radius * (radius + 1)) {
@@ -259,7 +282,7 @@ static int twilight(int x, int y, int w, int h, int moon_x)
     return TC_SKY + min_int(23, sky);
 }
 
-static void stars(TcRect a, int moon_x, uint64_t now, int reduced)
+static void stars(TcRect a, const Sky *sky, uint64_t now, int reduced)
 {
     int count = min_int(46, a.w * a.h / 38);
     int i;
@@ -268,8 +291,7 @@ static void stars(TcRect a, int moon_x, uint64_t now, int reduced)
         int x = (int)(seed % a.w), y = (int)((seed >> 10) % max_int(1, a.h * 3 / 5));
         int lit = !reduced && (now / 225 + i * 7) % 23 < 2;
         int color = lit ? TC_WHITE : i % 3 ? TC_GLOW5 : TC_LILAC;
-        if (twilight(x, y * 2, a.w, a.h * 2, moon_x) >= TC_MOON ||
-            twilight(x, y * 2 + 1, a.w, a.h * 2, moon_x) >= TC_MOON) { continue; }
+        if (sky_pixel(sky, x, y * 2) >= TC_MOON || sky_pixel(sky, x, y * 2 + 1) >= TC_MOON) { continue; }
         tc_pixel(a.x + x, a.y + y, i % 11 == 0 ? 0x2726 : 0x00b7, color, TC_KEEP_BG);
     }
     if (!reduced && a.w >= 20 && a.h >= 8) {
@@ -286,18 +308,19 @@ void art_scene(TcRect a, int left, int reveal, enum CharacterMood mood, uint64_t
 {
     const Portrait *p;
     int x, y, x0, y0, blink;
-    int moon_x = left + (a.w - left) * 29 / 100;
+    Sky sky = { a.w, a.h * 2, left + (a.w - left) * 29 / 100, tc_is_light(),
+                reduced ? 0 : (int)((now / 640) % 36) };
     int limit = (int)(sizeof(portraits) / sizeof(portraits[0]));
     int i = 0;
     if (a.w < 1 || a.h < 1) { return; }
     for (y = 0; y < a.h; ++y) {
         for (x = 0; x < a.w; ++x) {
-            int top = twilight(x, 2 * y, a.w, 2 * a.h, moon_x);
-            int bottom = twilight(x, 2 * y + 1, a.w, 2 * a.h, moon_x);
+            int top = sky_pixel(&sky, x, 2 * y);
+            int bottom = sky_pixel(&sky, x, 2 * y + 1);
             tc_pixel(a.x + x, a.y + y, top == bottom ? ' ' : 0x2580, top, bottom);
         }
     }
-    stars(a, moon_x, now, reduced);
+    if (!sky.day) { stars(a, &sky, now, reduced); }
     if (!reveal) { return; }
     while (i < limit && (portraits[i].w > a.w - left || portraits[i].h > a.h * 2)) { ++i; }
     if (i == limit) { return; }
@@ -311,8 +334,8 @@ void art_scene(TcRect a, int left, int reveal, enum CharacterMood mood, uint64_t
             int top = portrait_pixel(p, x - x0, row, blink, -1);
             int bottom = portrait_pixel(p, x - x0, row + 1, blink, -1);
             if (top < 0 && bottom < 0) { continue; }
-            if (top < 0) { top = twilight(x, 2 * y, a.w, 2 * a.h, moon_x); }
-            if (bottom < 0) { bottom = twilight(x, 2 * y + 1, a.w, 2 * a.h, moon_x); }
+            if (top < 0) { top = sky_pixel(&sky, x, 2 * y); }
+            if (bottom < 0) { bottom = sky_pixel(&sky, x, 2 * y + 1); }
             tc_pixel(a.x + x, a.y + y, top == bottom ? 0x2588 : 0x2580, top, bottom);
         }
     }
@@ -327,6 +350,7 @@ void art_scene(TcRect a, int left, int reveal, enum CharacterMood mood, uint64_t
 void art_peaks(TcRect a, int hard, int active)
 {
     int x, y, h = 2 * a.h;
+    int day = tc_is_light();
     int radius = max_int(2, h / 5);
     for (x = 0; x < a.w; x++) {
         int dx = x - a.w * (hard ? 2 : 3) / 5;
@@ -339,11 +363,12 @@ void art_peaks(TcRect a, int hard, int active)
             int dy = y - h / 3;
             int color = TC_SKY + min_int(23, (hard ? 3 : 0) + y * 26 / h);
             if (dx * dx + dy * dy < radius * (radius + 1)) { color = TC_MOON + 2; }
-            else if (scatter((uint32_t)(y * 71 + x)) % 39 == 7) { color = TC_GLOW5; }
+            else if (!day && scatter((uint32_t)(y * 71 + x)) % 39 == 7) { color = TC_GLOW5; }
             if (y >= back) { color = TC_CITY + 6; }
             if (y >= peak) {
                 int snow = hard && y < h / 3 + (x * 11 % 3);
-                color = snow ? TC_MOON + 5 : x < a.w * (hard ? 3 : 2) / 5 ? TC_CITY + 4 : TC_CITY + 2;
+                color = snow ? (day ? TC_BLACK : TC_MOON + 5) :
+                        x < a.w * (hard ? 3 : 2) / 5 ? TC_CITY + 4 : TC_CITY + 2;
             }
             if (y >= foot) { color = TC_CITY; }
             if (!active && color >= TC_SKY && color < TC_FOCUS) { color = TC_SKY + (color - TC_SKY) * 3 / 4; }

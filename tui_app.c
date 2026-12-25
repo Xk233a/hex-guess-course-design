@@ -113,7 +113,7 @@ static void report_io(const char *message)
 
 static TuiSettings load_settings(int slot)
 {
-    TuiSettings settings = { 1, 1, 1, 70, 0, 1 };
+    TuiSettings settings = { 1, 1, 1, 70, 0, 1, 0 };
     char line[80], path[STORAGE_NAME];
     FILE *file;
     if (!slot) { return settings; }
@@ -126,6 +126,7 @@ static TuiSettings load_settings(int slot)
             if (sscanf(line, "%31[a-z]=%3d %c", field, &value, &tail) != 2 || value < 0 || value > 100) { continue; }
             if (!strcmp(field, "volume")) { settings.volume = value; }
             else if (value <= 2 && !strcmp(field, "theme")) { settings.theme = value; }
+            else if (value <= 1 && !strcmp(field, "light")) { settings.light = value; }
             else if (value <= 1 && !strcmp(field, "flash")) { settings.flash = value; }
             else if (value <= 1 && !strcmp(field, "music")) { settings.music = value; }
             else if (value <= 1 && !strcmp(field, "effects")) { settings.effects = value; }
@@ -145,9 +146,9 @@ static int save_settings(TuiApp *a)
     storage_name(path, a->profile->slot, SETTINGS_FILE);
     file = storage_stage(path);
     if (file) {
-        ok = fprintf(file, "version=2\nmusic=%d\neffects=%d\nmotion=%d\nvolume=%d\ntheme=%d\nflash=%d\n",
+        ok = fprintf(file, "version=3\nmusic=%d\neffects=%d\nmotion=%d\nvolume=%d\ntheme=%d\nflash=%d\nlight=%d\n",
                      a->settings.music, a->settings.effects, a->settings.motion, a->settings.volume,
-                     a->settings.theme, a->settings.flash) >= 0;
+                     a->settings.theme, a->settings.flash, a->settings.light) >= 0;
         if (storage_commit(path, file, ok)) { return 1; }
     }
     notify(a, "设置文件无法写入，本次调整仍然有效。", 1);
@@ -160,7 +161,7 @@ static void apply_preferences(TuiApp *a)
     a->music_on = a->settings.music && !(a->options & TUI_MUTE);
     a->effects_on = a->settings.effects && !(a->options & TUI_MUTE);
     a->reduced = !a->settings.motion || (a->options & TUI_REDUCE_MOTION);
-    tc_theme(a->settings.theme);
+    tc_theme(a->settings.theme, a->settings.light);
 }
 
 static void change_settings(TuiApp *a, int action)
@@ -178,8 +179,13 @@ static void change_settings(TuiApp *a, int action)
             break;
         case A_THEME: case A_THEME_BLUE: case A_THEME_MINT: case A_THEME_MONO:
             a->settings.theme = action == A_THEME ? (a->settings.theme + 1) % 3 : action - A_THEME_BLUE;
-            tc_theme(a->settings.theme);
+            tc_theme(a->settings.theme, a->settings.light);
             message = a->settings.theme == 1 ? "主题 · 青绿" : a->settings.theme ? "主题 · 黑白" : "主题 · 蓝紫";
+            break;
+        case A_TOGGLE_LIGHT: case A_NIGHT: case A_DAY:
+            a->settings.light = action == A_TOGGLE_LIGHT ? !a->settings.light : action == A_DAY;
+            tc_theme(a->settings.theme, a->settings.light);
+            message = a->settings.light ? "已切换到白天模式" : "已切换到黑夜模式";
             break;
         case A_FLASH:
             a->settings.flash = !a->settings.flash;
@@ -1036,6 +1042,7 @@ static void run_action(TuiApp *a, int action)
             break;
         case A_SETTINGS: overlay(a, V_SETTINGS, A_MUSIC); sound_play(FX_SELECT); break;
         case A_MUSIC: case A_EFFECTS: case A_MOTION: case A_VOL_DOWN: case A_VOL_UP: case A_FLASH:
+        case A_TOGGLE_LIGHT: case A_NIGHT: case A_DAY:
         case A_THEME: case A_THEME_BLUE: case A_THEME_MINT: case A_THEME_MONO:
             change_settings(a, action);
             break;
@@ -1145,6 +1152,10 @@ static void keyboard(TuiApp *a, TcEvent event)
     }
     if (a->view == V_RESUME && (ch == '2' || ch == '3')) {
         resume_saved(a, ch == '3');
+        return;
+    }
+    if ((a->view == V_HOME || a->view == V_SETTINGS) && (ch == 'm' || ch == 'M')) {
+        run_action(a, A_TOGGLE_LIGHT);
         return;
     }
     if (a->view == V_SETTINGS) {
@@ -1307,7 +1318,8 @@ static void app_step(TuiApp *a)
            reopen an overlay instead of submitting the pending guess. */
         if (a->view == V_ARENA || a->view == V_CLASSIC) {
             a->focus = A_SUBMIT;
-        } else if (a->view != V_ARCHIVE || (event.target != A_SCROLL_UP && event.target != A_SCROLL_DOWN)) {
+        } else if (event.target != A_TOGGLE_LIGHT &&
+                   (a->view != V_ARCHIVE || (event.target != A_SCROLL_UP && event.target != A_SCROLL_DOWN))) {
             a->focus = event.target;
         }
         run_action(a, event.target);

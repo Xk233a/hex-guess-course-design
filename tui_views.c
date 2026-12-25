@@ -130,19 +130,25 @@ static void header(const TuiApp *a, Layout l)
     int x = l.body.x;
     int right = x + l.body.w;
     int audio = a->view != V_SETTINGS;
-    int space = l.body.w - (!audio ? 13 : l.width >= 82 ? 42 : l.width >= 56 ? 30 : 13);
+    int space = l.body.w - (!audio ? 13 : l.width >= 82 ? 53 : l.width >= 56 ? 41 : 24);
     tc_line(x, y, l.body.w, ' ', TC_BLACK, TC_BLACK);
     if (a->view == V_HOME) {
         int state = tc_target((TcRect){ x, y, space, 1 }, A_PLAYER_LINK);
         const char *name = !a->profile->slot ? "访客" : a->profile->name[0] ? a->profile->name : "新玩家";
-        int w = tc_text(x + 3, y, space - 16, state ? TC_CYAN : TC_WHITE, TC_BLACK, name);
+        int small = space < 21;
+        int w = tc_text(x + (small ? 2 : 3), y, space - (small ? 6 : 13), state ? TC_CYAN : TC_WHITE, TC_BLACK, name);
         tc_pixel(x, y, 0x25c6, state ? TC_WHITE : TC_LILAC, TC_BLACK);
-        tc_printf(x + w + 5, y, space - w - 5, TC_MUTED, TC_BLACK, "最高 %03d", a->profile->best_score);
+        if (small) { tc_printf(x + w + 3, y, 3, TC_MUTED, TC_BLACK, "%03d", a->profile->best_score); }
+        else { tc_printf(x + w + 5, y, space - w - 5, TC_MUTED, TC_BLACK, "最高 %03d", a->profile->best_score); }
     } else if (a->mode == MODE_SPRINT && tui_base_view(a) == V_ARENA) {
         int seconds = sprint_remaining(&a->sprint, a->now);
         tc_printf(x, y, space, seconds <= 10 ? TC_DANGER : TC_CYAN, TC_BLACK, "◆  剩余 %02d 秒", seconds);
     } else {
         tc_text(x, y, space, TC_LILAC, TC_BLACK, "◆  HEX GUESS");
+    }
+    if (audio) {
+        ui_button((TcRect){ x + space + 1, y, 10, 1 }, A_TOGGLE_LIGHT,
+                  a->settings.light ? "切到黑夜" : "切到白天", BUTTON_QUIET);
     }
     if (audio && l.width >= 82) {
         ui_button((TcRect){ right - 41, y, 13, 1 }, A_MUSIC, a->music_on ? "F8 音乐 开" : "F8 音乐 关", BUTTON_QUIET);
@@ -166,8 +172,8 @@ static void footer(const TuiApp *a, Layout l)
         return;
     }
     switch (a->view) {
-        case V_HOME: keys = l.width < 60 ? "方向键选择   Enter 确认   R 回放" :
-                     "方向键 / 鼠标  选择      Enter  确认      R  回放"; break;
+        case V_HOME: keys = l.width < 60 ? "方向键选择  Enter 确认  M 昼夜  R 回放" :
+                     "方向键 / 鼠标  选择    Enter  确认    M  昼夜    R  回放"; break;
         case V_ARENA:
             keys = a->command_open ? "选择或键入   Enter 执行   Esc 取消" :
                    a->mode == MODE_LESSON ? "跟随示例   F4 提示   Esc 离开" :
@@ -179,7 +185,7 @@ static void footer(const TuiApp *a, Layout l)
         case V_DAILY: case V_SPRINT: keys = "Enter 开始   Esc 返回"; break;
         case V_CLASSIC: keys = "Enter 提交   Backspace 退格"; break;
         case V_NAME: keys = "回车确认   Backspace 退格"; break;
-        case V_SETTINGS: keys = "T 主题   F 闪烁   F7 动效   Esc 返回"; break;
+        case V_SETTINGS: keys = "M 昼夜  T 主题  F 闪烁  Esc 返回"; break;
         case V_LEADERS: keys = "← → 切换分组   R 回放   Esc 返回"; break;
         case V_ARCHIVE: keys = "↑ ↓ 选择   Enter 回放   Esc 返回"; break;
         case V_PLAYBACK: keys = "← → 单步   空格 播放/暂停   Esc 列表"; break;

@@ -32,7 +32,7 @@ enum Action {
     A_PREV_STEP, A_NEXT_STEP, A_AUTOPLAY,
     A_DAILY, A_SPRINT, A_LESSON, A_PLAYERS, A_RESUME, A_SAVE, A_THEME, A_FLASH,
     A_LOAD_SOLO, A_LOAD_ROUTE, A_FINISH, A_START, A_PLAYER_LINK,
-    A_THEME_BLUE, A_THEME_MINT, A_THEME_MONO,
+    A_THEME_BLUE, A_THEME_MINT, A_THEME_MONO, A_TOGGLE_LIGHT, A_NIGHT, A_DAY,
     A_SLOT = 80,
     A_DIGIT = 100, A_MENU_NUM = 200, A_TAB = 300, A_TABLE_DIGIT = 400, A_RECORD = 500, A_PICK_COMMAND = 600
 };
@@ -40,7 +40,7 @@ enum Action {
 enum Command { CMD_HINT, CMD_HELP, CMD_TABLE, CMD_SAVE, CMD_STATUS, CMD_RESTART, CMD_MENU, CMD_END, CMD_COUNT };
 extern const char *const tui_commands[CMD_COUNT];
 
-typedef struct { int music, effects, motion, volume, theme, flash; } TuiSettings;
+typedef struct { int music, effects, motion, volume, theme, flash, light; } TuiSettings;
 
 typedef struct {
     View view;

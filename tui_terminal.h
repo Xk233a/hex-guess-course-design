@@ -5,6 +5,7 @@
 
 enum TcColor {
     TC_KEEP_BG = -1, /* Overlay a glyph on the existing cell background. */
+    /* TC_BLACK is the canvas and focus label, TC_WHITE is the strongest ink. */
     TC_BLACK, TC_COAL, TC_PANEL, TC_INDIGO, TC_EDGE, TC_MUTED, TC_SOFT,
     TC_PAPER, TC_WHITE, TC_CYAN, TC_BRIGHT, TC_LILAC, TC_FLARE,
     TC_DANGER, TC_WINE, TC_MINT, TC_JADE, TC_SLATE,
@@ -25,7 +26,8 @@ typedef struct {
 } TcEvent;
 
 int tc_open(void);
-void tc_theme(int theme);
+void tc_theme(int theme, int light);
+int tc_is_light(void);
 void tc_close(void);
 uint64_t tc_now(void);
 int tc_begin(int focus);

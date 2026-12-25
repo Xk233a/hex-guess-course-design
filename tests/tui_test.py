@@ -365,7 +365,7 @@ def test_profiles(directory):
     settings = "\x1b[21~"
     with game(directory, 40, 16) as t:
         t.go("p2Ana\r", "榜单与回放", "Ana")
-        t.go(settings + "tf", "◆ 青绿", "闪烁 关")
+        t.go(settings + "tfm", "◆ 青绿", "闪烁 关", "◆ 白天模式")
         t.go("\x1b", "榜单与回放")
         t.go("21\r125\r1F\x1b[17~", "进度已保存")  # F6
         path = directory / "player2-save-solo.txt"
@@ -376,13 +376,13 @@ def test_profiles(directory):
         t.go("\x1b", "保存退出")
         t.go("\x1b[C\r", "榜单与回放")
         t.go("pg", "访客模式")
-        t.go(settings, "◆ 蓝紫", "闪烁 开")
-        t.go("tt", "◆ 黑白")
+        t.go(settings, "◆ 蓝紫", "闪烁 开", "◆ 黑夜模式")
+        t.go("ttm", "◆ 黑白", "◆ 白天模式")
         t.go("\x1b", "榜单与回放")
         assert path.read_bytes() == before
     with game(directory, 40, 16, players=True) as t:
         t.go("2", "榜单与回放", "Ana")
-        t.go(settings, "◆ 青绿", "闪烁 关")
+        t.go(settings, "◆ 青绿", "闪烁 关", "◆ 白天模式")
         t.go("\x1b", "榜单与回放")
         t.go("c", "存档续玩", "机会 7/8")
         t.go("2", "已恢复存档", "机会 7/8", "找到线索", absent=("▐",))
@@ -530,6 +530,62 @@ def click_label(t, label, *words):
     t.expect(*words)
 
 
+def check_paper(t, *labels):
+    def luminance(rgb):
+        channels = [v / 255 for v in rgb]
+        linear = [c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4 for c in channels]
+        return sum(v * w for v, w in zip(linear, (0.2126, 0.7152, 0.0722)))
+
+    cells = t.frame(colors=True)
+    for row in (cells[0], cells[-1]):
+        assert row[0][2] == row[-1][2] == (255, 255, 255), "清屏或缩放后留有暗色边角"
+    for label in labels:
+        x, y = locate(t, label)
+        _, fg, bg = cells[y][x]
+        assert fg and bg, (label, fg, bg)
+        lo, hi = sorted((luminance(fg), luminance(bg)))
+        assert (hi + 0.05) / (lo + 0.05) >= 4.5, (label, fg, bg)
+
+
+def test_day_night(directory):
+    path = directory / "tui-settings.txt"
+    old = b"version=2\ntheme=1\nvolume=40\nflash=0\n"
+    path.write_bytes(old)
+    with game(directory, 40, 16) as t:
+        t.go("\x1b[21~", "◆ 黑夜模式", "◆ 青绿", "音量 40%", "闪烁 关")
+        assert path.read_bytes() == old
+        click_label(t, "◇ 白天模式", "◆ 白天模式", "◆ 青绿")
+        check_paper(t, "◆ 白天模式", "音量 40%", "◆ 青绿")
+        t.go("t", "◆ 黑白", "◆ 白天模式")
+        colors = {c for row in t.frame(True) for _, fg, bg in row for c in (fg, bg) if c}
+        assert len(colors) >= 6 and all(r == g == b for r, g, b in colors)
+        check_paper(t, "◆ 黑白", "闪烁 关")
+        t.go("M", "◆ 黑夜模式", "◆ 黑白")
+        assert t.frame(True)[0][0][2] == (0, 0, 0)
+        t.go("t\x1b", "切到白天", "密码破译")
+        t.go("m", "切到黑夜", "密码破译")
+        for w, h in ((40, 16), (80, 24), (168, 60), (100, 36)):
+            t.resize(w, h)
+            t.expect("切到黑夜", "密码破译", "榜单与回放", "F10 设置")
+            check_paper(t, "密码破译", "榜单与回放", "切到黑夜", "F10 设置")
+            x, y = locate(t, "密码破译")
+            cells = t.frame(True)
+            assert cells[y][x][1] == (255, 255, 255) and cells[y][x][2] != cells[y][x + 6][2]
+        click_label(t, "切到黑夜", "切到白天")
+        assert t.frame(True)[0][0][2] == (10, 13, 24)
+        click_label(t, "切到白天", "切到黑夜")
+        t.go("\r", "选择难度")  # 点击昼夜开关不抢走菜单焦点。
+        t.go("\x1b", "榜单与回放")
+    assert "light=1" in path.read_text(encoding="utf-8")
+    with game(directory, 80, 24) as t:
+        check_paper(t, "密码破译", "切到黑夜")
+        t.go("\x1b[21~", "◆ 白天模式", "◆ 蓝紫", "音量 40%", "闪烁 关")
+        click_label(t, "◇ 黑夜模式", "◆ 黑夜模式")
+        t.go("\x1b", "切到白天", "榜单与回放")
+    assert "light=0" in path.read_text(encoding="utf-8")
+    print("PASS 旧版设置兼容、三种主题的昼夜切换、对比度、缩放重绘及重启恢复")
+
+
 def test_modern_hall(directory):
     names = ("退出", "经典猜数", "密码破译", "三关试炼", "双人对战",
              "榜单与回放", "十六进制表", "玩法说明", "个人档案", "经典 HEX")
@@ -590,6 +646,39 @@ def keypad_cells(t):
             keys.update((c, (x, y, bg)) for x, c, bg in visible[:8])
     assert len(keys) == 16, t.text()
     return keys
+
+
+def test_daylight_play(directory):
+    (directory / "tui-settings.txt").write_bytes(b"light=1\n")
+    with game(directory, 100, 36, motion=True, intro=True) as t:
+        x, y = locate(t, "ARCADE SYSTEM")
+        assert t.frame(True)[y][x][2] == (255, 255, 255)
+        t.go(" ", "切到黑夜", "榜单与回放")
+        t.go("21Ash\rABC\r", "再想一想", "01   ABC")
+        expect_pulse(t)
+        miss = companion_pixels(t)
+        t.go("125\r", "找到线索", "02   125")
+        expect_pulse(t, clue=True)
+        t.expect("1 位正确", "1 位错位", absent=("▌", "▐"))
+        assert companion_pixels(t) != miss
+        check_paper(t, "猜测历史", "+ 正确", "o 错位", "- 排除", "提交")
+        keys = keypad_cells(t)
+        assert len({keys[d][2] for d in "125F"}) == 4
+        t.go("1F/M", "> /M", "切到黑夜")
+        click_label(t, "切到黑夜", "切到白天", "> /M", "02   125")
+        t.go("\x1b[21~m", "◆ 白天模式")
+        t.go("\x1b", "切到黑夜", "> /M", "02   125")
+        t.go("\x1b", "当前猜测", absent=("> /M",))
+        t.go("2\r", "破译成功", "正确答案  1F2", "✧")
+        check_paper(t, "破译成功", "再来一局")
+        t.go("\x1b", "榜单与回放")
+        t.go("41\rBob\r2", "第1局", "P1")
+        t.go("F80\r", "玩家 2 已准备", absent=("F80", "搭档", "▐"))
+        check_paper(t, "玩家 2 已准备")
+        click_label(t, "切到黑夜", "切到白天", "玩家 2 已准备")
+        t.go("\r", "P2", "等你出招", absent=("F80",))
+        t.go("/MENU\r", "榜单与回放")
+    print("PASS 白天开场、光波、表情和烟花，局内切换保留输入、指令、历史及双人交接隐私")
 
 
 def test_keypad_clues(directory):
@@ -676,7 +765,7 @@ if __name__ == "__main__":
         test_replay_controls(Path(tmp))
     for check_case in (test_challenges, test_profiles, test_arena_feedback, test_classic_feedback,
                        test_companion_and_fireworks, test_startup, test_modern_hall, test_keypad_clues,
-                       test_command_palette):
+                       test_command_palette, test_day_night, test_daylight_play):
         with tempfile.TemporaryDirectory() as tmp:
             check_case(Path(tmp))
     for w, h, motion in [(40, 16, False), (88, 27, True)]:

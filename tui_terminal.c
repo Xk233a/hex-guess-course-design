@@ -30,7 +30,7 @@
 #define VT_SIZE (MAX_W * MAX_H * 47 + 4096)
 typedef struct { unsigned char r, g, b; WORD native; } Color;
 static Color palette[TC_COLORS];
-static int current_theme;
+static int current_theme, current_light;
 static const Color original[TC_COLORS] = {
     {  10,  13,  24,  0 },
     {  17,  22,  38,  0 },
@@ -101,9 +101,59 @@ static void ramp(int first, int last, unsigned from, unsigned to, WORD native)
     }
 }
 
+/* White paper, cool shadows and dark ink. Leave the portrait colors intact. */
+static void daylight_palette(int mint)
+{
+    static const Color blue[] = {
+        {255,255,255,15}, {245,248,255,15}, {235,240,252,7}, {222,216,255,7}, {140,158,194,8},
+        {69,81,108,0}, {55,71,102,0}, {31,45,76,0}, {14,25,51,0},
+        {0,81,157,1}, {28,53,148,1}, {82,46,171,5}, {103,74,204,5},
+        {157,22,63,4}, {255,223,232,7}, {0,92,72,2}, {194,242,225,7}, {76,107,163,1}
+    };
+    static const Color teal[] = {
+        {255,255,255,15}, {242,250,249,15}, {227,243,240,7}, {255,234,183,7}, {124,162,161,8},
+        {56,85,88,0}, {39,74,76,0}, {20,55,60,0}, {7,39,43,0},
+        {0,91,78,3}, {0,68,64,3}, {133,66,0,4}, {152,88,4,4},
+        {155,27,49,4}, {255,222,219,7}, {0,78,123,1}, {197,234,254,7}, {58,111,110,3}
+    };
+    memcpy(palette, mint ? teal : blue, sizeof(blue));
+    palette[TC_RAISED] = mint ? (Color){204,230,227,7} : (Color){218,227,246,7};
+    if (mint) {
+        ramp(TC_GLOW0, TC_GLOW6, 0xd5eae6, 0x006558, 3);
+        ramp(TC_GRADIENT, TC_GRADIENT+15, 0x006181, 0x006b55, 3);
+        ramp(TC_GRADIENT+16, TC_GRADIENT+31, 0x006b55, 0x895300, 2);
+        ramp(TC_FOCUS, TC_FOCUS+15, 0x125677, 0x007564, 3);
+        ramp(TC_SKY, TC_SKY+17, 0x55c8db, 0xc6f6e5, 11);
+        ramp(TC_SKY+18, TC_SKY+23, 0xd1f7e3, 0xffefc5, 15);
+        ramp(TC_CITY, TC_CITY+7, 0x287581, 0x98d8ce, 3);
+    } else {
+        ramp(TC_GLOW0, TC_GLOW6, 0xdfe7fa, 0x244ba9, 1);
+        ramp(TC_GRADIENT, TC_GRADIENT+15, 0x7036c6, 0x344dc8, 5);
+        ramp(TC_GRADIENT+16, TC_GRADIENT+31, 0x344dc8, 0x006198, 1);
+        ramp(TC_FOCUS, TC_FOCUS+15, 0x6440cf, 0x0067ae, 1);
+        ramp(TC_SKY, TC_SKY+17, 0x62b6fc, 0xc9ebff, 11);
+        ramp(TC_SKY+18, TC_SKY+23, 0xd3edff, 0xffe3cd, 15);
+        ramp(TC_CITY, TC_CITY+7, 0x4567ac, 0xabcdf2, 9);
+    }
+    ramp(TC_MOON, TC_MOON+7, 0xfff6bd, 0xffac35, 14);
+    /* Daytime bursts fade toward paper. The first ten wave colors sit under text. */
+    ramp(TC_FIREWORK,    TC_FIREWORK+3,  0xffe0a8, 0xd56500, 6);
+    ramp(TC_FIREWORK+4,  TC_FIREWORK+7,  0xded3ff, 0x6436df, 5);
+    ramp(TC_FIREWORK+8,  TC_FIREWORK+11, 0xbde4ff, 0x0068cd, 1);
+    ramp(TC_FIREWORK+12, TC_FIREWORK+15, 0xb4efdf, 0x00856a, 2);
+    ramp(TC_FIREWORK+16, TC_FIREWORK+19, 0xffcce3, 0xcf236a, 4);
+    ramp(TC_IMPACT,    TC_IMPACT+3,  0xfff8fa, 0xffe4eb, 15);
+    ramp(TC_IMPACT+4,  TC_IMPACT+9,  0xffdce6, 0xffbace, 7);
+    ramp(TC_IMPACT+10, TC_IMPACT+15, 0xff779f, 0xc01046, 4);
+    ramp(TC_CLUE,      TC_CLUE+3,    0xf9f8ff, 0xe9e6ff, 15);
+    ramp(TC_CLUE+4,    TC_CLUE+9,    0xe3dfff, 0xc8c1ff, 7);
+    ramp(TC_CLUE+10,   TC_CLUE+15,   0x8b7bf5, 0x2b4ccc, 1);
+}
+
 static void init_palette(void)
 {
     memcpy(palette, original, sizeof(palette));
+    if (current_light) { daylight_palette(current_theme == 1); return; }
     palette[TC_RAISED] = (Color){ 37, 46, 73, 1 };
     ramp(TC_GRADIENT, TC_GRADIENT+15, 0xb99bff, 0x859fff, 13);
     ramp(TC_GRADIENT+16, TC_GRADIENT+31, 0x85a4ff, 0x71ecf2, 11);
@@ -224,7 +274,8 @@ int tc_open(void)
     con.active = 1;
     if (con.vt) {
         /* Alternate buffer keeps animation and local duel screens out of scrollback. */
-        if (!control_sequence(L"\x1b[?1049h\x1b[?25l\x1b[?7l\x1b[0m\x1b[48;2;10;13;24m\x1b[2J\x1b[H")) {
+        /* The first tc_begin clears using the player's saved palette. */
+        if (!control_sequence(L"\x1b[?1049h\x1b[?25l\x1b[?7l\x1b[0m")) {
             tc_close();
             return 0;
         }
@@ -260,32 +311,41 @@ void tc_close(void)
     if (con.cursor.dwSize) { SetConsoleCursorInfo(con.original, &con.cursor); }
 }
 
+static void vt_string(const WCHAR *text);
+static void vt_color(int color, int background);
+
 static void clear_viewport(void)
 {
     if (con.vt) {
-        control_sequence(current_theme == 2 ? L"\x1b[0m\x1b[48;2;0;0;0m\x1b[2J\x1b[H" :
-                         current_theme == 1 ? L"\x1b[0m\x1b[48;2;4;20;22m\x1b[2J\x1b[H" :
-                                              L"\x1b[0m\x1b[48;2;10;13;24m\x1b[2J\x1b[H");
+        con.vt_count = 0;
+        vt_string(L"\x1b[0m");
+        vt_color(TC_BLACK, 1);
+        vt_string(L"\x1b[2J\x1b[H");
+        console_write(con.vt_text, con.vt_count);
     } else {
         int y;
         DWORD written;
+        WORD background = (WORD)(palette[TC_BLACK].native << 4);
         int width = con.window.Right - con.window.Left + 1;
         for (y = con.window.Top; y <= con.window.Bottom; y++) {
             COORD at = { con.window.Left, (SHORT)y };
             FillConsoleOutputCharacterW(con.output, L' ', (DWORD)width, at, &written);
-            FillConsoleOutputAttribute(con.output, 0, (DWORD)width, at, &written);
+            FillConsoleOutputAttribute(con.output, background, (DWORD)width, at, &written);
         }
     }
     con.redraw = 1;
 }
 
-void tc_theme(int theme)
+int tc_is_light(void) { return current_light; }
+
+void tc_theme(int theme, int light)
 {
     int i;
-    if (theme == current_theme) { return; }
+    if (theme == current_theme && light == current_light) { return; }
     current_theme = theme;
+    current_light = light;
     init_palette();
-    if (theme == 1) {
+    if (theme == 1 && !light) {
         /* Change the interface and the sky while keeping natural skin tones. */
         static const Color mint[] = {
             {4,20,22,0}, {8,30,35,0}, {12,41,46,0}, {11,73,74,3}, {39,116,119,3},
@@ -307,13 +367,17 @@ void tc_theme(int theme)
         for (i = 0; i < TC_COLORS; ++i) {
             Color c = palette[i];
             int shade = (c.r * 3 + c.g * 6 + c.b) / 10;
-            if (i == TC_BLACK) { shade = 0; }
-            if (i == TC_MUTED || i == TC_DANGER) { shade = 204; }
-            if (i == TC_WHITE || i == TC_LILAC || i == TC_CYAN) { shade = 255; }
+            if (i == TC_BLACK) { shade = light ? 255 : 0; }
+            if (i == TC_MUTED || i == TC_DANGER) { shade = light ? 64 : 204; }
+            if (i == TC_WHITE || i == TC_LILAC || i == TC_CYAN) { shade = light ? 0 : 255; }
+            /* Grayscale conversion alone makes the three clue cards nearly identical. */
+            if (light && i == TC_JADE) { shade = 183; }
+            if (light && i == TC_INDIGO) { shade = 204; }
+            if (light && i == TC_RAISED) { shade = 225; }
             palette[i] = (Color){ shade, shade, shade, shade < 40 ? 0 : shade < 100 ? 8 : shade < 185 ? 7 : 15 };
         }
     }
-    clear_viewport();
+    if (con.w) { clear_viewport(); }
 }
 
 void tc_clear_targets(void)
@@ -439,7 +503,7 @@ static int surface_tint(int color, int shade)
     return color;
 }
 
-/* Tint only dark surfaces. Keep both cells of a wide glyph together and
+/* Tint only interface surfaces. Keep both cells of a wide glyph together and
    preserve the two independent colors of half-block portrait pixels. */
 void tc_light(int x, int y, unsigned accent, int foreground, int shade)
 {
@@ -657,7 +721,7 @@ static void present_vt(void)
         x = 0;
         while (x < con.w) {
             int start, end, scan;
-            /* After ED a black empty cell is already correct. */
+            /* After ED an empty canvas cell is already correct. */
             if (con.redraw ? (con.frame[y][x].code == ' ' && con.frame[y][x].bg == TC_BLACK)
                            : !cell_changed(x, y)) { x++; continue; }
             start = x;
