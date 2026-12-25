@@ -58,6 +58,8 @@ static int overlay(TuiApp *a, View view, int focus)
         }
     }
     if (a->depth >= (int)(sizeof(a->back) / sizeof(a->back[0]))) { return 0; }
+    /* Returning from a help/settings screen must not replay an old flash. */
+    a->impact_at = 0;
     a->back[a->depth++] = (BackLink){ a->view, a->focus, a->scroll, a->opened_at };
     a->scroll = 0;
     enter_view(a, view, focus);
@@ -263,14 +265,22 @@ int tui_can_save(const TuiApp *a)
     return a->profile->slot && (a->mode == MODE_SOLO || a->mode == MODE_ROUTE);
 }
 
+/* The face follows the last event. Only the accompanying light effect expires. */
+static void react(TuiApp *a, ArenaReaction reaction)
+{
+    a->reaction = reaction;
+    a->impact_at = reaction == REACT_IDLE || a->reduced || !a->settings.flash ? 0 : a->now;
+}
+
 static void show_game(TuiApp *a, const Checkpoint *save)
 {
     a->input[0] = a->command[0] = a->signal[0] = '\0';
     a->command_open = a->command_length = a->input_length = 0;
-    a->feedback_on = a->reached_end = a->round_won = 0;
+    a->feedback_on = a->reached_end = 0;
     a->feedback = (GuessFeedback){ 0 };
     a->hint_position = -1;
-    a->impact_at = a->cue_at = 0;
+    react(a, REACT_IDLE);
+    a->cue_at = 0;
     a->new_achievements = a->board_saved = a->new_record = 0;
     a->signal_color = TC_MUTED;
     if (save) {
@@ -281,11 +291,16 @@ static void show_game(TuiApp *a, const Checkpoint *save)
         strcpy(a->input, save->input);
         a->input_length = (int)strlen(a->input);
         if (a->game.attempts_used) {
-            ReplayStep *last = &a->game.steps[a->game.attempts_used - 1];
-            if (!last->hint_position) {
+            const ReplayStep *last = &a->game.steps[a->game.attempts_used - 1];
+            /* Restore the expression with the saved marks, without a new effect or sound. */
+            if (last->hint_position) {
+                a->reaction = REACT_HINT;
+            } else {
                 memcpy(a->feedback.guess, last->guess, 4);
                 memcpy(a->feedback.marks, last->marks, 4);
                 a->feedback_on = 1;
+                a->reaction = last->duplicate ? REACT_REPEAT :
+                              strpbrk(last->marks, "+o") ? REACT_CLUE : REACT_MISS;
             }
         }
         snprintf(a->signal, sizeof(a->signal), "已恢复存档 · 已用 %d 秒 · F3 查看历史", save->round.result.seconds);
@@ -351,6 +366,7 @@ static void finish_sprint(TuiApp *a)
     a->cue_at = a->reached_end = a->command_open = 0;
     a->input_length = 0;
     a->input[0] = '\0';
+    react(a, a->sprint.wins ? REACT_WIN : REACT_LOSS);
     go_to(a, V_SPRINT_END, A_MENU);
     sound_play(a->sprint.wins ? FX_WIN : FX_LOSE);
 }
@@ -359,7 +375,9 @@ static void begin_classic(TuiApp *a, Mode mode)
 {
     a->mode = mode;
     memset(&a->classic, 0, sizeof(a->classic));
-    a->impact_at = 0;
+    react(a, REACT_IDLE);
+    a->feedback_on = a->command_open = 0;
+    a->cue_at = 0;
     a->signal[0] = a->input[0] = '\0';
     a->input_length = 0;
     a->signal_color = TC_MUTED;
@@ -519,7 +537,7 @@ static void update_round_result(TuiApp *a)
             a->notice_until = 0;
             a->input[0] = a->signal[0] = '\0';
             a->input_length = a->feedback_on = a->new_achievements = 0;
-            a->impact_at = 0;
+            react(a, REACT_IDLE);
             a->feedback = (GuessFeedback){ 0 };
             memset(&a->game, 0, sizeof(a->game));
             tc_clear_private();
@@ -527,7 +545,6 @@ static void update_round_result(TuiApp *a)
             sound_play(FX_HANDOFF);
         } else {
             a->new_achievements = duel_finish_pair(match, a->profile);
-            a->impact_at = a->now;
             go_to(a, V_DUEL_END, duel_complete(match) ? A_REPLAY : A_NEXT_PAIR);
             sound_play(match->last_winner ? FX_WIN : FX_SELECT);
         }
@@ -560,10 +577,10 @@ static void update_round_result(TuiApp *a)
             replay_store(&saved, 1);
         }
         begin_round(a);
+        react(a, saved.result.won ? REACT_WIN : REACT_LOSS);
         if (saved.result.won) {
             snprintf(a->signal, sizeof(a->signal), "破译 +%d  连胜 +%d  继续！", saved.result.score, bonus);
             a->signal_color = TC_MINT;
-            a->impact_at = a->now;
         } else {
             snprintf(a->signal, sizeof(a->signal), "上题 %s · 连胜中断，再试一题", saved.game.secret);
             a->signal_color = TC_DANGER;
@@ -582,7 +599,6 @@ static void update_round_result(TuiApp *a)
         if (a->route.level == 3 && a->result.won) { route_finish(a); }
     }
     profile_save(a->profile);
-    a->impact_at = a->now;
     go_to(a, V_ROUND, a->mode == MODE_SOLO ? A_REPLAY : a->result.won ? A_ADVANCE : a->route.revives ? A_REVIVE : A_MENU);
     sound_play(a->result.won ? FX_WIN : FX_LOSE);
 }
@@ -591,7 +607,7 @@ static void mark_finished(TuiApp *a, int won)
 {
     a->result = calculate_round_result(&a->game, won, 0, (int)difftime(time(NULL), a->game.start_time));
     a->reached_end = 1;
-    a->round_won = won;
+    react(a, won ? REACT_WIN : REACT_LOSS);
     a->finish_at = a->now + (a->reduced ? 0 : END_BEAT);
     /* Clear the first player's screen immediately, even with animations on. */
     if (a->reduced || a->mode == MODE_SPRINT || (a->mode == MODE_DUEL && a->duel_turn == duel_first(&a->match))) {
@@ -599,11 +615,21 @@ static void mark_finished(TuiApp *a, int won)
     }
 }
 
-static void mark_signal(TuiApp *a, const char *text, int color)
+static void mark_signal(TuiApp *a, const char *text, int color, ArenaReaction reaction)
 {
     snprintf(a->signal, sizeof(a->signal), "%s", text);
     a->signal_color = color;
-    a->impact_at = a->now;
+    react(a, reaction);
+}
+
+static void reject_input(TuiApp *a, const char *text)
+{
+    a->cue_at = 0;
+    a->hint_position = -1;
+    a->feedback_on = 0;
+    mark_signal(a, text, TC_DANGER, REACT_INVALID);
+    if (a->mode == MODE_LESSON) { notify(a, text, 1); }
+    sound_play(FX_ERROR);
 }
 
 static void give_hint(TuiApp *a)
@@ -612,56 +638,58 @@ static void give_hint(TuiApp *a)
     int position;
     if (a->reached_end) { return; }
     if (a->mode == MODE_LESSON && !lesson_accepts(a->game.attempts_used, "HINT")) {
-        notify(a, "请先按教学提示输入示例。", 1);
+        reject_input(a, "请先按教学提示输入示例。");
         return;
     }
     if (reveal_next_hint(&a->game, &position, &shown)) {
+        a->cue_at = 0;
+        if (a->mode == MODE_LESSON) { a->notice_until = 0; }
         a->hint_position = position;
         a->feedback_on = 0;
         snprintf(message, sizeof(message), "已揭示第 %d 位：%c   ·   消耗 1 次机会", position + 1, shown);
-        mark_signal(a, message, TC_LILAC);
+        mark_signal(a, message, TC_LILAC, REACT_HINT);
         sound_play(FX_HINT);
         if (a->game.attempts_used >= a->game.max_attempts) { mark_finished(a, 0); }
         else { daily_checkpoint(a); }
     } else {
-        mark_signal(a, a->game.max_hints ? "提示已用完 · 机会不变" : "困难模式不提供提示 · 机会不变", TC_DANGER);
-        sound_play(FX_ERROR);
+        reject_input(a, a->game.max_hints ? "提示已用完 · 机会不变" : "困难模式不提供提示 · 机会不变");
     }
 }
 
 static void submit_expert(TuiApp *a)
 {
     char message[128];
+    ArenaReaction reaction;
     if (a->reached_end) { update_round_result(a); return; }
     if (a->mode == MODE_LESSON && !lesson_accepts(a->game.attempts_used, a->input)) {
-        notify(a, "按示例再试一次，不消耗机会。", 1);
         a->input_length = 0;
         a->input[0] = 0;
-        sound_play(FX_ERROR);
+        reject_input(a, "按示例再试一次，不消耗机会。");
         return;
     }
     a->hint_position = -1;
     a->feedback = game_submit_guess(&a->game, a->input);
     if (a->feedback.validation != VALID_OK) {
-        a->feedback_on = 0;
-        if (a->feedback.validation == VALID_LENGTH) { mark_signal(a, "请输入完整的 3 位密码 · 机会不变", TC_DANGER); }
-        else if (a->feedback.validation == VALID_DUPLICATE) { mark_signal(a, "三位字符必须互不相同 · 机会不变", TC_DANGER); }
-        else { mark_signal(a, "请选择 0–9 或 A–F · 机会不变", TC_DANGER); }
-        sound_play(FX_ERROR);
+        if (a->feedback.validation == VALID_LENGTH) { reject_input(a, "请输入完整的 3 位密码 · 机会不变"); }
+        else if (a->feedback.validation == VALID_DUPLICATE) { reject_input(a, "三位字符必须互不相同 · 机会不变"); }
+        else { reject_input(a, "请选择 0–9 或 A–F · 机会不变"); }
         return;
     }
     a->input_length = 0;
     a->input[0] = '\0';
     a->feedback_on = 1;
     if (a->feedback.duplicate) {
-        snprintf(message, sizeof(message), "%s 已猜过 · 消耗 1 次机会，扣 3 分", a->feedback.guess);
+        snprintf(message, sizeof(message), "%s 已猜过 · 用 1 次机会，扣 3 分", a->feedback.guess);
     } else {
         snprintf(message, sizeof(message), "%d 位正确 · %d 位错位", a->feedback.exact, a->feedback.partial);
     }
-    mark_signal(a, message, a->feedback.won ? TC_MINT : a->feedback.duplicate ? TC_DANGER : TC_LILAC);
+    if (a->mode == MODE_LESSON) { a->notice_until = 0; }
+    reaction = a->feedback.won ? REACT_WIN : a->feedback.duplicate ? REACT_REPEAT :
+               (a->feedback.exact || a->feedback.partial) ? REACT_CLUE : REACT_MISS;
+    mark_signal(a, message, reaction == REACT_WIN ? TC_MINT : reaction == REACT_CLUE ? TC_LILAC : TC_DANGER, reaction);
     sound_play(FX_SEND);
     a->cue_at = a->now + 125;
-    a->next_cue = a->feedback.duplicate ? FX_ERROR : (a->feedback.exact || a->feedback.partial) ? FX_MATCH : FX_MISS;
+    a->next_cue = reaction == REACT_REPEAT ? FX_ERROR : reaction == REACT_MISS ? FX_MISS : FX_MATCH;
     if (a->feedback.won || a->game.attempts_used >= a->game.max_attempts) { mark_finished(a, a->feedback.won); }
     else { daily_checkpoint(a); }
 }
@@ -677,8 +705,7 @@ static void enter_digit(TuiApp *a, int digit)
         a->focus = A_SUBMIT;
         sound_play(FX_KEY);
     } else {
-        mark_signal(a, "输入已满，按回车提交或退格修改。", TC_CYAN);
-        sound_play(FX_ERROR);
+        reject_input(a, "输入已满，按回车提交或退格修改。");
     }
 }
 
@@ -847,7 +874,7 @@ static void submit_command(TuiApp *a)
     else if (strcmp(a->command, "SAVE") == 0) { save_round(a, 0); }
     else if (a->mode == MODE_SPRINT && !strcmp(a->command, "END")) { finish_sprint(a); }
     else if (strcmp(a->command, "MENU") == 0) { abandon(a); }
-    else if (a->command_length) { mark_signal(a, "指令无效，F1 查看说明。", TC_DANGER); sound_play(FX_ERROR); }
+    else if (a->command_length) { reject_input(a, "指令无效，F1 查看说明。"); }
 }
 
 static void primary_action(TuiApp *a)
@@ -1012,7 +1039,7 @@ static void run_action(TuiApp *a, int action)
             if (a->view == V_CLASSIC) {
                 int required = a->mode == MODE_DECIMAL ? 1 : 3;
                 if (a->input_length == required) { a->classic.ready = 1; sound_play(FX_SEND); }
-                else { mark_signal(a, required == 1 ? "请选择一个数字" : "需要输入三位十六进制字符", TC_DANGER); sound_play(FX_ERROR); }
+                else { reject_input(a, required == 1 ? "请选择一个数字" : "需要输入三位十六进制字符"); }
             } else if (a->view == V_ARENA) {
                 if (a->command_open) { submit_command(a); }
                 else { submit_expert(a); }
@@ -1168,7 +1195,7 @@ static void keyboard(TuiApp *a, TcEvent event)
                 return;
             }
             if (digit >= 0 && !a->command_open && !(a->mode == MODE_DECIMAL && digit >= 10)) { enter_digit(a, digit); }
-            else if (!a->command_open) { mark_signal(a, "不支持这个字符 · 机会不变", TC_DANGER); sound_play(FX_ERROR); }
+            else if (!a->command_open) { reject_input(a, "不支持这个字符 · 机会不变"); }
             return;
         }
     }
@@ -1279,17 +1306,17 @@ static void classic_write(void *context, const char *line)
         if (a->mode == MODE_DECIMAL) { snprintf(r->secret, sizeof(r->secret), "%s", r->entry); }
     } else if (strstr(line, "太大了！")) {
         r->previous = -1;
-        mark_signal(a, "太大了 · 往小一点猜", TC_CYAN);
+        mark_signal(a, "太大了 · 往小一点猜", TC_DANGER, REACT_MISS);
         sound_play(FX_MISS);
     } else if (strstr(line, "太小了！")) {
         r->previous = 1;
-        mark_signal(a, "太小了 · 往大一点猜", TC_CYAN);
+        mark_signal(a, "太小了 · 往大一点猜", TC_DANGER, REACT_MISS);
         sound_play(FX_MISS);
     } else if ((p = strstr(line, "你有 ")) && sscanf(p, "你有 %d", &result) == 1) {
         r->exact = result;
         snprintf(a->signal, sizeof(a->signal), "位置和值均正确：%d 位", result);
-        a->impact_at = a->now;
-        a->signal_color = result ? TC_LILAC : TC_MUTED;
+        react(a, result ? REACT_CLUE : REACT_MISS);
+        a->signal_color = result ? TC_LILAC : TC_DANGER;
         sound_play(result ? FX_MATCH : FX_MISS);
     }
     if (r->pending && (r->won || r->previous || r->exact >= 0)) {
@@ -1350,7 +1377,7 @@ int tui_run(Profile *profile, int *profile_loaded, unsigned options)
             a.start_classic = 0;
             if (classic_run(a.mode == MODE_CLASSIC_HEX, &classic_io, &a) && !a.quitting) {
                 a.now = tc_now();
-                a.impact_at = a.now;
+                react(&a, a.classic.won ? REACT_WIN : REACT_LOSS);
                 go_to(&a, V_CLASSIC_END, A_REPLAY);
                 sound_play(a.classic.won ? FX_WIN : FX_LOSE);
             }

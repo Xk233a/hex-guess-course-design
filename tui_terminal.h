@@ -11,7 +11,8 @@ enum TcColor {
     TC_GLOW0, TC_GLOW1, TC_GLOW2, TC_GLOW3, TC_GLOW4, TC_GLOW5, TC_GLOW6,
     TC_PORTRAIT, TC_GRADIENT = TC_PORTRAIT + 29,
     TC_SKY = TC_GRADIENT + 32, TC_FOCUS = TC_SKY + 24,
-    TC_FIREWORK = TC_FOCUS + 16, TC_COLORS = TC_FIREWORK + 20
+    TC_FIREWORK = TC_FOCUS + 16, TC_IMPACT = TC_FIREWORK + 20,
+    TC_CLUE = TC_IMPACT + 16, TC_COLORS = TC_CLUE + 16
 };
 
 typedef struct { int x, y, w, h; } TcRect;
@@ -36,6 +37,7 @@ void tc_clear_private(void);
 void tc_clear_targets(void);
 
 void tc_pixel(int x, int y, unsigned glyph, int foreground, int background);
+void tc_light(int x, int y, unsigned accent, int foreground, int shade);
 void tc_fill(TcRect box, unsigned glyph, int foreground, int background);
 void tc_line(int x, int y, int length, unsigned glyph, int foreground, int background);
 int tc_text_width(const char *text);

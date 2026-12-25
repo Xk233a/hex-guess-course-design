@@ -29,6 +29,45 @@ static void spark(TcRect a, double x, double y, unsigned glyph, int color)
     }
 }
 
+void art_impact(TcRect a, uint64_t age, int clue, int loss)
+{
+    unsigned duration = loss ? 1460 : clue ? 680 : 940;
+    int colors = clue ? TC_CLUE : TC_IMPACT;
+    double t, fade, front;
+    int x, y;
+    if (age >= duration || a.w < 2 || a.h < 2) { return; }
+    t = (double)age / duration;
+    fade = t < 0.32 ? 1 : (1 - t) / 0.68;
+    front = 0.08 + 2.05 * t * (1.6 - t);
+    for (y = 0; y < a.h; ++y) {
+        int ey = min_int(y, a.h - 1 - y);
+        double dy = 1 - 2.0 * ey / (a.h - 1);
+        for (x = 0; x < a.w; ++x) {
+            int ex = min_int(x, a.w - 1 - x);
+            double dx = 1 - 2.0 * ex / (a.w - 1);
+            double edge = dx > dy ? dx : dy;
+            double distance = fabs(sqrt(dx * dx + dy * dy) - front);
+            double ring = distance >= 0.22 ? 0 : 1 - distance / 0.22;
+            double glow = edge * edge * edge;
+            int light = (int)(fade * (0.75 + 4 * glow + 5 * ring));
+            int bright = (int)(fade * (13 + 2 * ring));
+            unsigned accent = 0;
+            /* Only the margins carry streaks. Text, controls and hit areas stay put. */
+            if (!ex) {
+                accent = x == 0 ? 0x258c : 0x2590;
+            } else if (!ey && a.h >= 22 && (dx > 0.56 || ring > 0)) {
+                accent = y == 0 ? 0x2580 : 0x2584;
+            } else if (a.w >= 78 && ex < 3 && (ey <= 1 || (ey + ex + (int)(t * 10)) % 6 == 0)) {
+                accent = (x < a.w / 2) == (y < a.h / 2) ? 0x2572 : 0x2571;
+            }
+            if (light || (accent && bright > 2)) {
+                tc_light(a.x + x, a.y + y, bright > 2 ? accent : 0,
+                         colors + bright, colors + min_int(6, light));
+            }
+        }
+    }
+}
+
 void art_fireworks(TcRect a, uint64_t age)
 {
     /* Launch time, origin, burst position, ascent duration and palette. */
@@ -134,7 +173,7 @@ void art_companion(TcRect a, int background, enum CharacterMood mood)
 {
     int i, x, y, n;
     int frame = mood == HEROINE_WIN ? 3 : mood == HEROINE_GREET ? 1 :
-                (mood == HEROINE_WORRY || mood == HEROINE_MISS) ? 2 : 0;
+                mood == HEROINE_MISS ? 2 : mood == HEROINE_WORRY ? 4 : 0;
     const char *const *rows;
     for (i = (int)(sizeof(companion_frames) / sizeof(companion_frames[0])) - 1; i >= 0; --i) {
         n = companion_frames[i].size;

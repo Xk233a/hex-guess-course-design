@@ -114,6 +114,13 @@ static void init_palette(void)
     ramp(TC_FIREWORK+8,  TC_FIREWORK+11, 0x255c8d, 0xb3f8ff, 11);
     ramp(TC_FIREWORK+12, TC_FIREWORK+15, 0x265c55, 0xadffdf, 10);
     ramp(TC_FIREWORK+16, TC_FIREWORK+19, 0x713c62, 0xffaccf, 12);
+    /* Dark tints for the playfield and brighter accents for the perimeter. */
+    ramp(TC_IMPACT,    TC_IMPACT+3,  0x120f27, 0x381535, 0);
+    ramp(TC_IMPACT+4,  TC_IMPACT+9,  0x481738, 0x8d2147, 4);
+    ramp(TC_IMPACT+10, TC_IMPACT+15, 0xc52b59, 0xffc1d6, 12);
+    ramp(TC_CLUE,      TC_CLUE+3,    0x10112a, 0x231d4d, 0);
+    ramp(TC_CLUE+4,    TC_CLUE+9,    0x2c235e, 0x553c99, 1);
+    ramp(TC_CLUE+10,   TC_CLUE+15,   0x7467cb, 0xb4efff, 11);
 }
 
 int tc_gradient(int column, int width)
@@ -412,6 +419,25 @@ void tc_pixel(int x, int y, unsigned glyph, int foreground, int background)
     if (width == 2) {
         con.frame[y][x + 1] = (Cell){ 0, (unsigned char)foreground, (unsigned char)background, 0 };
     }
+}
+
+/* Tint only dark surfaces. Keep both cells of a wide glyph together and
+   preserve the two independent colors of half-block portrait pixels. */
+void tc_light(int x, int y, unsigned accent, int foreground, int shade)
+{
+    Cell *cell;
+    if (x < 0 || y < 0 || x >= con.w || y >= con.h) { return; }
+    cell = &con.frame[y][x];
+    if (!cell->width || cell->bg > TC_PANEL ||
+        (cell->fg >= TC_PORTRAIT && cell->fg < TC_GRADIENT)) { return; }
+    /* Only decorate blank margins, never the spaces within a text label. */
+    if (cell->code == ' ' && cell->fg == TC_BLACK && cell->bg == TC_BLACK && accent) {
+        cell->code = accent;
+        cell->fg = (unsigned char)foreground;
+    }
+    /* Retain the separation between the keypad, panels and empty space. */
+    cell->bg = (unsigned char)(shade + (cell->bg == TC_PANEL ? 2 : cell->bg == TC_COAL ? 1 : 0));
+    if (cell->width == 2) { cell[1].bg = cell->bg; }
 }
 
 void tc_fill(TcRect box, unsigned glyph, int foreground, int background)

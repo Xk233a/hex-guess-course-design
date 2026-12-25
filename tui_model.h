@@ -19,6 +19,9 @@ typedef enum {
 typedef enum { ROUTE_READY, ROUTE_CLEARED, ROUTE_FAILED } RouteStage;
 typedef enum { NAME_PROFILE, NAME_PLAYER1, NAME_PLAYER2, NAME_SLOT } NameStage;
 typedef enum { CONFIRM_EXIT, CONFIRM_ABANDON, CONFIRM_RESTART, CONFIRM_HANDOFF, CONFIRM_SAVE } ConfirmType;
+typedef enum {
+    REACT_IDLE, REACT_INVALID, REACT_REPEAT, REACT_MISS, REACT_CLUE, REACT_HINT, REACT_WIN, REACT_LOSS
+} ArenaReaction;
 
 enum Action {
     A_NONE, A_BACK, A_ADVANCE, A_CANCEL, A_QUIT, A_MENU, A_RESTART, A_REPLAY,
@@ -68,7 +71,8 @@ typedef struct {
 
     GameState game;
     GuessFeedback feedback;
-    int feedback_on, hint_position, reached_end, round_won;
+    ArenaReaction reaction;
+    int feedback_on, hint_position, reached_end;
     int input_length, command_open, command_length;
     char input[4], command[20], signal[128];
     int signal_color;

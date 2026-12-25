@@ -157,12 +157,14 @@ class Terminal:
     def click(self, x, y):
         self.send(f"\x1b[<0;{x};{y}M\x1b[<0;{x};{y}m")
 
-    def text(self):
-        # 只重建画面中的文字。按终端列数处理中文，忽略颜色和光标样式。
+    def frame(self, colors=False):
+        # 按实际终端列处理中文。像素回归还需要区分半块字符的前景和背景。
         data = b"".join(self.chunks).decode("utf-8", errors="replace")
         data = re.sub(r"\x1b\][^\x07]*\x07", "", data)
         data = data.rsplit("\x1b[2J", 1)[-1]
-        cells = [[" "] * self.width for _ in range(self.height)]
+        fg = bg = None
+        blank = (" ", None, None) if colors else " "
+        cells = [[blank] * self.width for _ in range(self.height)]
         x = y = 0
         for params, cmd, char in re.findall(r"\x1b\[([?0-9;]*)([A-Za-z])|([^\x1b])", data):
             if char == "\r":
@@ -174,8 +176,26 @@ class Terminal:
             elif char:
                 size = 2 if unicodedata.east_asian_width(char) in "WF" else 1
                 if 0 <= x <= self.width - size and 0 <= y < self.height:
-                    cells[y][x:x + size] = [char] + [""] * (size - 1)
+                    cells[y][x] = (char, fg, bg) if colors else char
+                    if size == 2:
+                        cells[y][x + 1] = ("", fg, bg) if colors else ""
                 x += size
+            elif colors and cmd == "m":
+                values = [int(n or 0) for n in params.split(";")]
+                while values:
+                    code = values.pop(0)
+                    if code in (38, 48) and len(values) >= 4 and values[0] == 2:
+                        rgb, values = tuple(values[1:4]), values[4:]
+                        if code == 38:
+                            fg = rgb
+                        else:
+                            bg = rgb
+                    elif code == 0:
+                        fg = bg = None
+                    elif code == 39 or 30 <= code <= 37 or 90 <= code <= 97:
+                        fg = None
+                    elif code == 49 or 40 <= code <= 47 or 100 <= code <= 107:
+                        bg = None
             elif cmd not in "mhl" and not params.startswith("?"):
                 values = [int(n or 0) for n in params.split(";")]
                 n = values[0] or 1
@@ -190,8 +210,11 @@ class Terminal:
                 elif cmd in "KX" and 0 <= y < self.height:
                     end = min(x + n, self.width) if cmd == "X" else self.width
                     for col in range(max(x, 0), end):
-                        cells[y][col] = " "
-        return "\n".join("".join(row) for row in cells)
+                        cells[y][col] = (" ", fg, bg) if colors else " "
+        return cells
+
+    def text(self):
+        return "\n".join("".join(row) for row in self.frame())
 
     def expect(self, *words, absent=()):
         deadline = time.monotonic() + 5
@@ -261,9 +284,9 @@ def test_matches(directory, width, height, motion):
         t.go("41", "直接回车使用 Player")
         t.go("\rBob\r", "选择赛制", "三局两胜")
         t.go("2", "第1局", "P1")
-        t.go("F80\r", "玩家 2 已准备", absent=("F80",))
+        t.go("F80\r", "玩家 2 已准备", absent=("F80", "搭档", "▐"))
         assert "F80" not in path.read_text(encoding="utf-8")
-        t.go("\r", "第1局", "P2")
+        t.go("\r", "第1局", "P2", "等你出招", absent=("▐",))
         t.go("125\r10A\r", "1 : 0", "下一局 P2")
         t.go("\r", "第2局", "P2", "1:0")
         t.go("125\r7F9\r", "玩家 1 已准备", absent=("7F9", "125"))
@@ -282,7 +305,7 @@ def test_matches(directory, width, height, motion):
         before = {p: p.read_bytes() for p in directory.glob("*.txt")}
         t.go("41\rBob\r", "选择赛制")
         t.go("1", "机会 8/8")
-        t.go("/HINT\r" * 2 + "125\r" * 6, "玩家 2 已准备", absent=("125",))
+        t.go("/HINT\r" * 2 + "125\r" * 6, "玩家 2 已准备", absent=("125", "搭档", "▐"))
         t.go("\x1b", "取消本场对战", absent=("125",))
         t.go("\x1b[C\r", "榜单与回放")
         assert before == {p: p.read_bytes() for p in directory.glob("*.txt")}
@@ -300,7 +323,8 @@ def test_challenges(directory):
     with game(directory, 40, 16) as t:
         t.click(20, 15)
         t.expect("新手教学", "输入 3BF")
-        t.go("3BF\r", "第 2/3 步", "错位")
+        t.go("ABC\r", "检查一下", "机会 8/8", "按示例再试一次")
+        t.go("3BF\r", "第 2/3 步", "错位", "找到线索", absent=("按示例再试一次",))
         t.resize(88, 27)
         t.expect("猜测历史", "3BF")
         t.go("\x1bOS", "输入 A3F", "机会 6/8")  # F4
@@ -314,13 +338,14 @@ def test_challenges(directory):
         t.go("\x1b[C\r", "榜单与回放")
         answer = (directory / "save-daily.txt").read_text(encoding="utf-8").splitlines()[1].split("|")[6]
         t.go("d", "继续今日挑战")
-        t.go("\r", "机会 7/8", "已恢复存档")
+        t.go("\r", "机会 7/8", "已恢复存档", "找到线索", absent=("▐",))
         t.go(answer + "\r", "首次成绩", "连续完成 1 天")
         t.go("\x1b", "榜单与回放")
         t.go("d", "今日首次成绩", "练习一局")
         t.go("\x1b", "榜单与回放")
         t.go("t\r", "机会 8/8", "限时连胜")
-        t.go("1F2\rF80\r", "320分", "2连胜")
+        t.go("1F2\rF80\r", "320分", "2连胜", "漂亮！")
+        t.go("G", "检查一下", "机会 8/8", absent=("漂亮！",))
         t.go("/END\r", "限时结算", "总分 320", "连胜奖励 10")
         t.go("\x1b", "榜单与回放")
         assert len((directory / "replays.txt").read_text(encoding="utf-8").splitlines()) == 3
@@ -351,13 +376,99 @@ def test_profiles(directory):
         t.go(settings, "青绿", "闪烁 关")
         t.go("\x1b", "榜单与回放")
         t.go("c", "存档续玩", "机会 7/8")
-        t.go("2", "已恢复存档", "机会 7/8")
+        t.go("2", "已恢复存档", "机会 7/8", "找到线索", absent=("▐",))
         assert not path.exists()
         t.go("2\r", "破译成功", "140  分")
         t.go("\x1b", "榜单与回放")
     assert not (directory / "profile.txt").exists()
     assert not (directory / "tui-settings.txt").exists()
     print("PASS 档案选择、主题隔离、存档覆盖取消及跨进程恢复输入框")
+
+
+def companion_pixels(t):
+    # 只取右侧记录下方的半块像素，排除提示文字、边缘光效和左侧数字。
+    pixels = {}
+    for y, row in enumerate(t.frame(colors=True)):
+        if 6 <= y < t.height - 2:
+            for x in range(t.width * 57 // 100, t.width - 1):
+                char, fg, bg = row[x]
+                if char in ("▀", "█"):
+                    pixels[x, y * 2] = fg
+                    pixels[x, y * 2 + 1] = fg if char == "█" else bg
+    assert len(pixels) >= 100, f"搭档头像缺失\n{t.text()}"
+    return pixels
+
+
+def expect_pulse(t, clue=False):
+    t.expect("▌", "▐")
+    frame = t.frame(colors=True)
+    edges = [row for row in frame if row[0][0] == "▌" and row[-1][0] == "▐"]
+    assert len(edges) >= t.height - 2, "光效没有覆盖上下四角"
+    # 验证光波进入面板内部，防止回退为仅在边框或提示行变色。
+    lit = 0
+    for row in frame[t.height // 4:3 * t.height // 4]:
+        for _, _, rgb in row[t.width // 4:3 * t.width // 4]:
+            if rgb and (rgb[2] > rgb[0] > rgb[1] if clue else rgb[0] > rgb[2] > rgb[1]):
+                lit += 1
+    assert lit >= 12, f"未检测到{'蓝紫' if clue else '红色'}光波"
+
+
+def test_arena_feedback(directory):
+    with game(directory, 80, 24, motion=True) as t:
+        t.go("21Ash\r", "暂无猜测记录", "等你出招")
+        idle = companion_pixels(t)
+        t.go("AA1\r", "互不相同", "机会 8/8", "检查一下")
+        expect_pulse(t)
+        worry = companion_pixels(t)
+        t.go("\x7f\x7f\x7fABC\r", "再想一想", "01   ABC", "0 位正确")
+        expect_pulse(t)
+        miss = companion_pixels(t)
+        t.expect("再想一想", absent=("▌", "▐"))
+        time.sleep(1.05)  # 旧逻辑在提交约 1.8 秒后悄悄恢复待机表情。
+        assert "再想一想" in t.text() and companion_pixels(t) == miss
+        t.go("125\r", "找到线索", "02   125", "1 位正确")
+        expect_pulse(t, clue=True)
+        clue = companion_pixels(t)
+        faces = [idle, worry, miss, clue]
+        for i, first in enumerate(faces):
+            for second in faces[:i]:
+                changed = sum(first[p] != second[p] for p in first.keys() & second.keys())
+                assert changed >= 16, f"两种搭档表情只改变了 {changed} 个像素"
+        t.go("125\r", "猜过了哦", "已猜过", "扣 3 分")
+        expect_pulse(t)
+        t.go("\x1b[17~", "进度已保存")  # F6
+        t.go("c2", "已恢复存档", "猜过了哦", absent=("▐",))
+        t.go("G", "检查一下", "不支持这个字符")
+        expect_pulse(t)
+        t.go("\x1b[21~", "声音与动效", absent=("▐", "猜过了哦"))
+        t.go("f\x1b", "检查一下", absent=("▐",))
+        t.go("ABC\r", "ABC 已猜过", absent=("▌", "▐"))
+        t.go("/RESTART\r", "等你出招", "机会 8/8", absent=("▐", "已猜过"))
+        assert companion_pixels(t) == idle
+        t.go("/MENU\r", "榜单与回放")
+    print("PASS 80×24 头像像素差异、反馈持续时间、全屏光波、关闭闪烁与重开清理")
+
+
+def test_classic_feedback(directory):
+    with game(directory, 40, 16, motion=True) as t:
+        t.go("1", "经典猜数", "等你出招")
+        idle = companion_pixels(t)
+        t.go("0\r", "太小了", "再想一想")
+        expect_pulse(t)
+        assert companion_pixels(t) != idle
+        t.go("9\r", "太大了", "再想一想")
+        t.go("3\r", "破译成功", "正确答案  3", absent=("▐",))
+        t.go("\x1b", "榜单与回放")
+        t.resize(88, 27)
+        t.go("9", "经典十六进制", "等你出招")
+        t.go("\r", "需要输入三位", "检查一下")
+        expect_pulse(t)
+        # 密码三位不重复，经典模式输入 000 永远不会猜中。
+        t.go("000\r" * 8, "机会耗尽", "再来一局")
+        expect_pulse(t)
+        t.expect("正确答案", absent=("▌", "▐", "✧", "✶"))
+        t.go("\x1b", "榜单与回放")
+    print("PASS 40×16 搭档、经典偏大偏小、经典 HEX 输入错误与失败结算")
 
 
 def test_companion_and_fireworks(directory):
@@ -383,7 +494,10 @@ def test_companion_and_fireworks(directory):
         t.go("\x1b", "榜单与回放")
     with tempfile.TemporaryDirectory() as quiet:
         with game(Path(quiet), 88, 27) as t:
-            t.go("21Ash\r125\r", "找到线索")
+            t.go("21Ash\rABC\r", "再想一想", absent=("▌", "▐"))
+            miss = companion_pixels(t)
+            t.go("125\r", "找到线索", absent=("▌", "▐"))
+            assert companion_pixels(t) != miss
             t.go("1F2\r", "破译成功", "正确答案  1F2", absent=("✧", "✶"))
             time.sleep(0.6)
             assert "✧" not in t.text() and "✶" not in t.text()
@@ -409,7 +523,8 @@ if __name__ == "__main__":
         raise SystemExit("请先运行 build.ps1。")
     with tempfile.TemporaryDirectory() as tmp:
         test_replay_controls(Path(tmp))
-    for check_case in (test_challenges, test_profiles, test_companion_and_fireworks, test_startup):
+    for check_case in (test_challenges, test_profiles, test_arena_feedback, test_classic_feedback,
+                       test_companion_and_fireworks, test_startup):
         with tempfile.TemporaryDirectory() as tmp:
             check_case(Path(tmp))
     for w, h, motion in [(40, 16, False), (88, 27, True)]:

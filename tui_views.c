@@ -349,6 +349,15 @@ void tui_draw(const TuiApp *a)
         default: ui_pages(a, l); break;
     }
     footer(a, l);
+    if (a->reduced || !a->settings.flash || !a->impact_at) { return; }
+    /* Composite after the opaque panels. Never carry a guess onto a handoff. */
+    if (a->view != V_ARENA && a->view != V_CLASSIC && a->view != V_ROUND &&
+        a->view != V_CLASSIC_END && a->view != V_SPRINT_END) { return; }
+    if (a->reaction == REACT_INVALID || a->reaction == REACT_REPEAT || a->reaction == REACT_MISS ||
+        a->reaction == REACT_CLUE || a->reaction == REACT_LOSS) {
+        art_impact((TcRect){ 0, 0, l.width, l.height }, a->now - a->impact_at,
+                   a->reaction == REACT_CLUE, a->reaction == REACT_LOSS);
+    }
 }
 
 #else
