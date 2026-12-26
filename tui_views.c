@@ -49,6 +49,21 @@ void ui_panel(TcRect rect, const char *label, int edge)
     }
 }
 
+int ui_mode_action(Mode mode)
+{
+    switch (mode) {
+        case MODE_DECIMAL: return A_PLAY_DECIMAL;
+        case MODE_SOLO: return A_PLAY_SOLO;
+        case MODE_DUEL: return A_PLAY_DUEL;
+        case MODE_ROUTE: return A_PLAY_ROUTE;
+        case MODE_CLASSIC_HEX: return A_PLAY_HEX;
+        case MODE_DAILY: return A_DAILY;
+        case MODE_SPRINT: return A_SPRINT;
+        case MODE_LESSON: return A_LESSON;
+        default: return A_NONE;
+    }
+}
+
 void ui_title(Layout l, const char *index, const char *title, const char *detail)
 {
     TcRect b = l.body;
@@ -61,14 +76,14 @@ void ui_title(Layout l, const char *index, const char *title, const char *detail
     }
 }
 
-void ui_button(TcRect r, int id, const char *label, enum ButtonStyle style)
+int ui_button(TcRect r, int id, const char *label, enum ButtonStyle style)
 {
     int state = style == BUTTON_DISABLED ? 0 : tc_target(r, id);
     int bg = style == BUTTON_PRIMARY ? TC_INDIGO : style == BUTTON_KEY ? TC_RAISED :
              style == BUTTON_PLAIN ? TC_PANEL : TC_COAL;
     int fg = style == BUTTON_PRIMARY ? TC_BRIGHT : style == BUTTON_DISABLED ? TC_MUTED :
              style == BUTTON_QUIET ? TC_SOFT : TC_PAPER;
-    if (r.w < 1 || r.h < 1) { return; }
+    if (r.w < 1 || r.h < 1) { return 0; }
     if (style == BUTTON_EXACT) { bg = TC_JADE; fg = TC_MINT; }
     if (style == BUTTON_PARTIAL) { bg = TC_INDIGO; fg = TC_LILAC; }
     if (style == BUTTON_EXCLUDED) { bg = TC_COAL; fg = TC_MUTED; }
@@ -80,6 +95,7 @@ void ui_button(TcRect r, int id, const char *label, enum ButtonStyle style)
     if (state && r.w >= tc_text_width(label) + 4) {
         tc_pixel(r.x + 1, r.y + (r.h - 1) / 2, 0x203a, state == 2 ? TC_CYAN : fg, TC_KEEP_BG);
     }
+    return state;
 }
 
 void ui_buttons(TcRect row, const int *ids, const char *const *labels, int count, int primary)
@@ -134,7 +150,7 @@ static void header(const TuiApp *a, Layout l)
     tc_line(x, y, l.body.w, ' ', TC_BLACK, TC_BLACK);
     if (a->view == V_HOME) {
         int state = tc_target((TcRect){ x, y, space, 1 }, A_PLAYER_LINK);
-        const char *name = !a->profile->slot ? "访客" : a->profile->name[0] ? a->profile->name : "新玩家";
+        const char *name = !a->profile->slot ? "访客" : *a->profile_loaded && a->profile->name[0] ? a->profile->name : "新玩家";
         int small = space < 21;
         int w = tc_text(x + (small ? 2 : 3), y, space - (small ? 6 : 13), state ? TC_CYAN : TC_WHITE, TC_BLACK, name);
         tc_pixel(x, y, 0x25c6, state ? TC_WHITE : TC_LILAC, TC_BLACK);
@@ -161,19 +177,38 @@ static void header(const TuiApp *a, Layout l)
     tc_line(x, y + 1, l.body.w, 0x2500, TC_GLOW0, TC_BLACK);
 }
 
+/* The footer stays below the menu even when the character reaches the bottom. */
+static TcRect lobby_column(Layout l, TcRect *figure)
+{
+    TcRect b = l.body;
+    int gap = b.w >= 106 ? 5 : b.w >= 58 ? 3 : b.w >= 54 ? 2 : 0;
+    int portrait = gap ? ui_min(b.w - 38 - gap, b.w * 44 / 100) : 0;
+    int menu = ui_min(58, b.w - portrait - gap);
+    int x = b.x + (b.w - menu - gap - portrait) / 2;
+    if (figure) { *figure = (TcRect){ x + menu + gap, b.y, portrait, l.height - b.y }; }
+    return (TcRect){ x, b.y, menu, b.h };
+}
+
 static void footer(const TuiApp *a, Layout l)
 {
     int y = l.height - 2;
     const char *keys;
-    tc_line(0, y + 1, l.width, ' ', TC_BLACK, TC_BLACK);
+    if (a->view == V_HOME) { l.body = lobby_column(l, NULL); }
     if (a->notice_until > a->now) {
         tc_printf(l.body.x, y + 1, l.body.w, a->notice_warning ? TC_DANGER : TC_LILAC, TC_BLACK,
                   "%s  %s", a->notice_warning ? "!" : "◆", a->notice);
         return;
     }
     switch (a->view) {
-        case V_HOME: keys = l.width < 60 ? "方向键选择  Enter 确认  M 昼夜  R 回放" :
-                     "方向键 / 鼠标  选择    Enter  确认    M  昼夜    R  回放"; break;
+        case V_HOME: keys = l.body.w < 38 ? "Enter 确认   M 昼夜" :
+                     "方向键选择   Enter 确认   M 昼夜"; break;
+        case V_SUBMENU: keys = "方向键选择   Enter 确认   Esc 大厅"; break;
+        case V_DUEL_INTRO:
+            keys = a->duel_edit ? "Tab 换人   Enter 保存   Esc 取消" :
+                   l.width < 66 ? "Tab 改名   1/2 赛制   Enter 开始" :
+                   !*a->profile_loaded && l.width >= 84 ? "Tab 改名    1 / 2 选择赛制    Enter 开始    首次开局以 P1 名字建档" :
+                   "Tab 改名    1 / 2 选择赛制    Enter 开始    Esc 返回";
+            break;
         case V_ARENA:
             keys = a->command_open ? "选择或键入   Enter 执行   Esc 取消" :
                    a->mode == MODE_LESSON ? "跟随示例   F4 提示   Esc 离开" :
@@ -181,7 +216,7 @@ static void footer(const TuiApp *a, Layout l)
                    tui_can_save(a) ? "Enter 提交   F6 存档   Esc 返回" : "Enter 提交   / 指令   Esc 返回";
             break;
         case V_PLAYERS: keys = "1–4 选择   G 访客   Esc 返回"; break;
-        case V_RESUME: keys = "2 单局   3 三关   Esc 返回"; break;
+        case V_RESUME: keys = "1 单局   2 三关   Esc 返回"; break;
         case V_DAILY: case V_SPRINT: keys = "Enter 开始   Esc 返回"; break;
         case V_CLASSIC: keys = "Enter 提交   Backspace 退格"; break;
         case V_NAME: keys = "回车确认   Backspace 退格"; break;
@@ -245,87 +280,184 @@ static void opening(const TuiApp *a, Layout l)
               phase == 3 ? "PRESS ANY KEY" : "按任意键跳过", BUTTON_PLAIN);
 }
 
-static const char *const menu_name[10] = {
-    "退出", "经典猜数", "密码破译", "三关试炼", "双人对战",
-    "榜单与回放", "十六进制表", "玩法说明", "个人档案", "经典 HEX"
+typedef struct {
+    char shortcut;
+    int action;
+    const char *title, *hint;
+} MenuItem;
+
+/* Row positions supply the number keys on each page. Letters also work in the lobby. */
+static const MenuItem lobby[] = {
+    { 0, A_PLAY_DECIMAL, "经典猜数", "从 0 到 9，猜一个数字" },
+    { 0, A_PLAY_SOLO, "密码破译", "猜出 3 位不重复的十六进制密码" },
+    { 0, A_PLAY_DUEL, "双人对战", "同屏轮流猜，单场或三局两胜" },
+    { 0, A_MORE, "更多玩法", "试炼、经典 HEX、每日、限时与续玩" },
+    { 0, A_STATS, "榜单与回放", "排行榜、回放、个人档案与切换玩家" },
+    { 0, A_GUIDE, "帮助与教学", "新手教学、十六进制表与玩法说明" }
 };
 
-static const char *const menu_hint[10] = {
-    "结束本次游玩", "从 0 到 9，猜一个数字", "猜出 3 位不重复的十六进制密码", "连闯三关，共享一枚复活币",
-    "同屏轮流猜，单场或三局两胜", "按玩法查看排行与逐步回放", "查看十六进制、十进制与二进制",
-    "操作、规则与计分方式", "战绩、段位与成就", "8 次机会，只有位置正确才计数"
+static const MenuItem more[] = {
+    { 0, A_PLAY_ROUTE, "三关试炼", "三关共享一枚复活币" },
+    { 0, A_PLAY_HEX, "经典 HEX", "只提示位置正确的个数" },
+    { 'D', A_DAILY, "每日挑战", "每天一道新题" },
+    { 'T', A_SPRINT, "限时连胜", "争取更多连胜" },
+    { 'C', A_RESUME, "存档续玩", "继续单局或三关" }
+};
+static const MenuItem stats[] = {
+    { 0, A_LEADERS, "排行榜", "分组查看最高分" },
+    { 'R', A_ARCHIVE, "对局回放", "逐步重温推理过程" },
+    { 0, A_PROFILE, "个人档案", "战绩、段位与成就" },
+    { 'P', A_PLAYERS, "切换玩家", "本地档案或访客" }
+};
+static const MenuItem guide[] = {
+    { 'L', A_LESSON, "新手教学", "跟随示例解出密码" },
+    { 0, A_TABLE, "十六进制表", "查看各进制对照" },
+    { 0, A_HELP, "玩法说明", "规则、操作与计分" }
 };
 
-static int menu_item(TcRect box, int item)
+#define MENU_LIST(id, items) { id, items, (int)(sizeof(items) / sizeof(items[0])) }
+typedef struct { int id; const MenuItem *items; int count; } MenuList;
+static const MenuList menus[] = {
+    MENU_LIST(0, lobby), MENU_LIST(A_MORE, more),
+    MENU_LIST(A_STATS, stats), MENU_LIST(A_GUIDE, guide)
+};
+
+static const MenuList *menu_list(int id)
 {
-    int state = tc_target(box, A_MENU_NUM + item);
+    size_t i;
+    for (i = 1; i < sizeof(menus) / sizeof(menus[0]); ++i) {
+        if (menus[i].id == id) { return &menus[i]; }
+    }
+    return menus;
+}
+
+static int item_number(const MenuList *list, int action)
+{
+    int i;
+    for (i = 0; i < list->count; ++i) {
+        if (list->items[i].action == action) { return i + 1; }
+    }
+    return 0;
+}
+
+/* Derive title badges and result shortcuts from the same order as the buttons. */
+MenuPath ui_menu_path(int action)
+{
+    size_t i;
+    for (i = 0; i < sizeof(menus) / sizeof(menus[0]); ++i) {
+        int number = item_number(&menus[i], action);
+        if (number) { return (MenuPath){ item_number(&menus[0], menus[i].id), number }; }
+    }
+    return (MenuPath){ 0, 0 };
+}
+
+void ui_menu_title(Layout l, int action, const char *title, const char *detail)
+{
+    MenuPath path = ui_menu_path(action);
+    char index[24];
+    if (path.group) { snprintf(index, sizeof(index), "%d-%d", path.group, path.item); }
+    else { snprintf(index, sizeof(index), "%02d", path.item); }
+    ui_title(l, index, title, detail);
+}
+
+int ui_menu_key(int submenu, unsigned key)
+{
+    size_t i;
+    const MenuList *list = menu_list(submenu);
+    if (key == '0') { return submenu ? A_BACK : A_EXIT_NOW; }
+    if (key >= '1' && key < '1' + (unsigned)list->count) { return list->items[key - '1'].action; }
+    if (!key) { return A_NONE; }
+    if (key >= 'a' && key <= 'z') { key -= 'a' - 'A'; }
+    for (i = 0; i < sizeof(menus) / sizeof(menus[0]); ++i) {
+        int j;
+        if (submenu && menus[i].id != submenu) { continue; }
+        for (j = 0; j < menus[i].count; j++) {
+            if ((unsigned)menus[i].items[j].shortcut == key) { return menus[i].items[j].action; }
+        }
+    }
+    return A_NONE;
+}
+
+static int menu_item(TcRect box, const MenuItem *item, int number, int hint)
+{
+    int state = tc_target(box, item->action);
     int y = box.y + (box.h - 1) / 2;
-    int pad = box.w >= 23 ? 2 : 1;
+    int pad = box.w >= 32 ? 3 : 1;
     int bright = state == 1 || state == 3;
-    int fg = bright ? TC_BLACK : state ? TC_WHITE : item ? TC_PAPER : TC_SOFT;
-    char key[2] = { (char)('0' + item), 0 };
+    int fg = bright ? TC_BLACK : state ? TC_WHITE : TC_PAPER;
+    char key[2] = { (char)('0' + number), 0 };
     ui_surface(box, state == 1 ? TC_FOCUS : state == 3 ? TC_BRIGHT : state ? TC_INDIGO : TC_PANEL);
     ui_tag(box.x + pad, y, 3, key, bright ? TC_WHITE : TC_LILAC, bright ? TC_INDIGO : TC_RAISED);
-    tc_text(box.x + pad + 4, y, box.w - pad - 4, fg, TC_KEEP_BG, menu_name[item]);
-    if (state && box.w >= 18) { tc_pixel(box.x + box.w - 2, y, 0x203a, fg, TC_KEEP_BG); }
+    tc_text(box.x + pad + 5, y, box.w - pad - 5, fg, TC_KEEP_BG, item->title);
+    if (hint && box.w >= 24 + tc_text_width(item->hint)) {
+        tc_text(box.x + box.w - pad - tc_text_width(item->hint), y, box.w,
+                bright ? TC_BLACK : TC_SOFT, TC_KEEP_BG, item->hint);
+    } else { tc_pixel(box.x + box.w - pad - 1, y, 0x203a, state ? fg : TC_MUTED, TC_KEEP_BG); }
     return state;
 }
 
-static void dock(TcRect r)
+static void submenu(const TuiApp *a, Layout l)
 {
-    static const int ids[] = { A_DAILY, A_SPRINT, A_LESSON, A_RESUME, A_PLAYERS };
-    static const char *const compact[] = { "D 每日", "T 限时", "L 教学", "C 续玩", "P 玩家" };
-    static const char *const labels[] = { "D 每日挑战", "T 限时连胜", "L 新手教学", "C 存档续玩", "P 切换玩家" };
-    int i;
-    for (i = 0; i < 5; i++) {
-        int left = r.x + (r.w + 1) * i / 5, right = r.x + (r.w + 1) * (i + 1) / 5;
-        ui_button((TcRect){ left, r.y, right - left - 1, r.h }, ids[i],
-                  r.w >= 60 ? labels[i] : compact[i], BUTTON_QUIET);
+    const MenuList *list = menu_list(a->submenu);
+    int i, n = list->count, group = item_number(&menus[0], list->id);
+    int step = l.body.h >= n * 4 + 7 ? 4 : l.body.h >= n * 3 + 5 ? 3 : l.body.h >= n * 2 + 3 ? 2 : 1;
+    int h = step >= 3 ? 3 : 1;
+    int head = ui_min(5, l.body.h - n * step - 2);
+    TcRect b = ui_fit(l, 66, head + n * step + 2).body;
+    int pad = b.w >= 52 ? 3 : 1;
+    tc_fill(b, ' ', TC_COAL, TC_COAL);
+    art_banner((TcRect){ b.x, b.y, b.w, head }, 0);
+    tc_text(b.x + pad + 1, b.y + (head - 1) / 2, b.w - pad - 1, TC_BANNER_INK, TC_KEEP_BG,
+            group ? lobby[group - 1].title : "大厅");
+    for (i = 0; i < n; i++) {
+        TcRect item = { b.x + pad, b.y + head + 1 + i * step, b.w - 2 * pad, h };
+        menu_item(item, &list->items[i], i + 1, item.w >= 46);
     }
+    ui_button((TcRect){ b.x + (b.w - 18) / 2, b.y + b.h - 1, 18, 1 }, A_BACK, "0  返回大厅", BUTTON_QUIET);
 }
 
 static void home(const TuiApp *a, Layout l)
 {
-    TcRect b = l.body;
+    TcRect r, b = lobby_column(l, &r);
     int reduced = a->reduced || !a->settings.flash;
-    int portrait = b.w >= 54 ? ui_min(b.w - 39, b.w * 44 / 100) : 0;
-    int gap = portrait ? (b.w >= 106 ? 5 : 3) : 0;
-    int menu = ui_min(64, b.w - portrait - gap);
-    int width = menu + gap + portrait;
-    int x = b.x + (b.w - width) / 2;
-    int split = menu >= 44 ? 2 : 1;
-    int col = (menu - split) / 2;
-    int dock_h = b.h >= 26 ? 3 : 1;
-    int dock_y = l.height - 1 - dock_h - (b.h >= 18);
-    int room = dock_y - b.y - (b.h >= 14);
-    int title = room >= 13 ? (menu >= 50 && room >= 14 ? 4 : 3) : 1;
-    int hint = room >= title + 12;
-    int spacing = room >= title + 18 ? (room >= title + 24 ? 4 : 3) : 2;
-    int row_h = spacing < 3 ? 1 : 3;
-    int menu_h = 4 * spacing + row_h;
-    int divider = ui_min(hint ? 5 : 2, room - title - menu_h);
-    int content = title + divider + menu_h;
-    int y = b.y + (room - content) / 2;
-    int selected = a->focus - A_MENU_NUM;
+    int menu = b.w, x = b.x;
+    int title = b.h >= 21 && menu >= 50 ? 4 : b.h >= 14 ? 3 : 1;
+    int tall = b.h >= title + 16;
+    int step = tall ? (b.h >= title + 22 ? 4 : 3) : 2;
+    int h = tall ? 3 : 1;
+    int groups = b.h >= title + 18 || (!tall && b.h >= title + 14) ? 3 : 1;
+    int hint = b.h >= title + 12;
+    int rows = 2 * step + h;
+    int pad = ui_min(3, (b.h - title - rows - groups - 1 - 2 * hint) / 3);
+    int content = title + 3 * pad + 2 * hint + rows + groups + 1;
+    int y = b.y + (b.h - content) / 2, top = y + title + pad + 2 * hint;
+    const MenuItem *selected = NULL;
     int i;
+    tc_fill((TcRect){ x, y, menu, title }, ' ', TC_WHITE, TC_BLACK);
     art_wordmark((TcRect){ x, y, menu, title }, a->now, reduced);
-    for (i = 0; i < 10; i++) {
-        int row = y + title + divider + (i % 5) * spacing;
-        TcRect item = { x + (i / 5) * (col + split), row, i < 5 ? col : menu - split - col, row_h };
-        if (menu_item(item, i) >= 2) { selected = i; }
+    for (i = 0; i < 3; i++) {
+        int state = menu_item((TcRect){ x, top + i * step, menu, h }, &lobby[i], i + 1, 0);
+        if (state && (!selected || state > 1)) { selected = &lobby[i]; }
+    }
+    for (i = 0; i < 3; ++i) {
+        const MenuItem *m = &lobby[3 + i];
+        int left = (menu + 1) * i / 3, right = (menu + 1) * (i + 1) / 3;
+        TcRect button = { x + left, top + rows + pad, right - left - 1, groups };
+        char label[40];
+        snprintf(label, sizeof(label), "%d %s", 4 + i, m->title);
+        int state = ui_button(button, m->action, label, BUTTON_PLAIN);
+        if (state && (!selected || state > 1)) { selected = m; }
     }
     if (hint) {
-        const char *text = selected >= 0 && selected < 10 ? menu_hint[selected] : "选择玩法，开始游戏";
-        tc_center((TcRect){ x, y + title + (divider - 1) / 2, menu, 1 }, TC_SOFT, TC_BLACK, text);
+        const char *text = selected ? selected->hint : "选择玩法，开始游戏";
+        tc_center((TcRect){ x, y + title + (pad + 1) / 2, menu, 1 }, TC_SOFT, TC_BLACK, text);
     }
-    if (portrait) {
-        int h = ui_min(room, ui_min(portrait * 3 / 4, ui_max(content, 19) + ui_max(4, (room - content) * 2 / 3)));
-        TcRect r = { x + menu + gap, b.y + (room - h) / 2, portrait, h };
+    ui_button((TcRect){ x + (menu - 14) / 2, y + content - 1, 14, 1 }, A_EXIT_NOW, "0  退出", BUTTON_QUIET);
+    if (r.w) {
         int state = tc_target(r, A_GREET);
         int greet = a->greet_at && a->now - a->greet_at < 1250;
-        art_scene(r, 0, 100, greet ? HEROINE_GREET : state ? HEROINE_SCAN : HEROINE_IDLE, a->now, reduced);
+        art_heroine(r, greet ? HEROINE_GREET : state ? HEROINE_SCAN : HEROINE_IDLE, a->now, reduced);
     }
-    dock((TcRect){ x, dock_y, width, dock_h });
 }
 
 int ui_has_room(void)
@@ -346,7 +478,7 @@ Layout ui_layout(void)
     return l;
 }
 
-void tui_draw(const TuiApp *a)
+static void draw_page(const TuiApp *a)
 {
     Layout l = ui_layout();
     if (!ui_has_room()) {
@@ -371,6 +503,7 @@ void tui_draw(const TuiApp *a)
     header(a, l);
     switch (a->view) {
         case V_HOME: home(a, l); break;
+        case V_SUBMENU: submenu(a, l); break;
         case V_PLAYERS: case V_RESUME: case V_DAILY: case V_SPRINT: case V_SPRINT_END:
             ui_challenges(a, l); break;
         case V_ARENA: case V_CLASSIC: ui_arena(a, l); break;
@@ -386,6 +519,14 @@ void tui_draw(const TuiApp *a)
         a->reaction == REACT_CLUE || a->reaction == REACT_LOSS) {
         art_impact((TcRect){ 0, 0, l.width, l.height }, a->now - a->impact_at,
                    a->reaction == REACT_CLUE, a->reaction == REACT_LOSS);
+    }
+}
+
+void tui_draw(const TuiApp *a)
+{
+    draw_page(a);
+    if (a->view != V_INTRO && ui_has_room()) {
+        art_backdrop(a->view == V_HOME, a->now, a->reduced || !a->settings.flash);
     }
 }
 

@@ -12,7 +12,7 @@ static void players_page(const TuiApp *a, Layout l, TcRect area)
     int i, step = area.h >= 17 ? 3 : area.h >= 14 ? 2 : 1;
     int first = 2;
     int wide = area.w >= 56;
-    ui_title(l, "P", "切换玩家", "LOCAL PLAYERS");
+    ui_menu_title(l, A_PLAYERS, "切换玩家", "LOCAL PLAYERS");
     for (i = 0; i < PLAYER_SLOTS; ++i) {
         const Profile *p = &a->players[i];
         int exists = a->players_loaded[i];
@@ -43,7 +43,7 @@ static void players_page(const TuiApp *a, Layout l, TcRect area)
 static void resume_page(const TuiApp *a, Layout l, TcRect area)
 {
     int i, tall = area.h >= 15, step = tall ? 6 : 3;
-    ui_title(l, "C", "存档续玩", "CONTINUE");
+    ui_menu_title(l, A_RESUME, "存档续玩", "CONTINUE");
     for (i = 0; i < 2; ++i) {
         const Checkpoint *save = &a->saves[i];
         const GameState *g = &save->round.game;
@@ -56,7 +56,7 @@ static void resume_page(const TuiApp *a, Layout l, TcRect area)
         tc_fill(r, ' ', bg, bg);
         r.y += tall;
         tc_printf(r.x + 1, r.y, 16, valid ? TC_CYAN : TC_MUTED, bg,
-                  "%c %d  %s", selected ? '>' : ' ', i + 2, i ? "三关试炼" : "密码破译");
+                  "%c %d  %s", selected ? '>' : ' ', i + 1, i ? "三关试炼" : "密码破译");
         if (!valid) {
             tc_text(r.x + 2, r.y + 1, r.w - 4, a->save_state[i] ? TC_DANGER : TC_MUTED, bg,
                     a->save_state[i] ? "存档损坏或无法读取" : "暂无存档");
@@ -101,7 +101,7 @@ static void daily_page(const TuiApp *a, Layout l, TcRect area)
     TcRect buttons = ui_actions(l);
     int y = info.y + info.h + 1, i;
     char title[120];
-    ui_title(l, "D", "每日挑战", "DAILY");
+    ui_menu_title(l, A_DAILY, "每日挑战", "DAILY");
     if (side) { number_tile((TcRect){ area.x, info.y, side, info.h }, a->day % 100, "今日"); }
     tc_fill(info, ' ', TC_PANEL, TC_PANEL);
     snprintf(title, sizeof(title), "%04d · %02d · %02d    连续完成 %d 天", a->day / 10000, a->day / 100 % 100,
@@ -145,7 +145,7 @@ static void sprint_page(const TuiApp *a, Layout l, TcRect area)
     const char *labels[] = { start ? "开始计时" : "回到大厅", start ? "返回" : "再来一场", "R 回放" };
     char text[100];
     int cy = (area.h - 7) / 2;
-    ui_title(l, "T", start ? "限时连胜" : "限时结算", "TIME ATTACK");
+    ui_menu_title(l, A_SPRINT, start ? "限时连胜" : "限时结算", "TIME ATTACK");
     if (start && area.w >= 58 && area.h >= 16) {
         TcRect panel = { area.x + 21, area.y + cy - 1, area.w - 21, 7 };
         number_tile((TcRect){ area.x, panel.y, 21, 7 }, 60, "秒");

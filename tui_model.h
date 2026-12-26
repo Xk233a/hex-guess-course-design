@@ -7,7 +7,7 @@
 #include "tui_sound.h"
 
 typedef enum {
-    V_INTRO, V_HOME, V_DIFFICULTY, V_NAME, V_ROUTE, V_DUEL_INTRO,
+    V_INTRO, V_HOME, V_SUBMENU, V_DIFFICULTY, V_NAME, V_ROUTE, V_DUEL_INTRO,
     V_ARENA, V_ROUND, V_HANDOFF, V_DUEL_END, V_CLASSIC, V_CLASSIC_END,
     V_LEADERS, V_ARCHIVE, V_PLAYBACK, V_PROFILE, V_HELP, V_TABLE, V_STATUS, V_SETTINGS, V_CONFIRM, V_EXIT,
     V_PLAYERS, V_RESUME, V_DAILY, V_SPRINT, V_SPRINT_END
@@ -17,7 +17,7 @@ typedef enum {
     MODE_SOLO, MODE_ROUTE, MODE_DUEL, MODE_DECIMAL, MODE_CLASSIC_HEX, MODE_DAILY, MODE_SPRINT, MODE_LESSON
 } Mode;
 typedef enum { ROUTE_READY, ROUTE_CLEARED, ROUTE_FAILED } RouteStage;
-typedef enum { NAME_PROFILE, NAME_PLAYER1, NAME_PLAYER2, NAME_SLOT } NameStage;
+typedef enum { NAME_PROFILE, NAME_SLOT } NameStage;
 typedef enum { CONFIRM_EXIT, CONFIRM_ABANDON, CONFIRM_RESTART, CONFIRM_HANDOFF, CONFIRM_SAVE } ConfirmType;
 typedef enum {
     REACT_IDLE, REACT_INVALID, REACT_REPEAT, REACT_MISS, REACT_CLUE, REACT_HINT, REACT_WIN, REACT_LOSS
@@ -33,8 +33,10 @@ enum Action {
     A_DAILY, A_SPRINT, A_LESSON, A_PLAYERS, A_RESUME, A_SAVE, A_THEME, A_FLASH,
     A_LOAD_SOLO, A_LOAD_ROUTE, A_FINISH, A_START, A_PLAYER_LINK,
     A_THEME_BLUE, A_THEME_MINT, A_THEME_MONO, A_TOGGLE_LIGHT, A_NIGHT, A_DAY,
+    A_MORE, A_STATS, A_GUIDE, A_EDIT_P1, A_EDIT_P2, A_DUEL_START,
+    A_PLAY_DECIMAL, A_PLAY_SOLO, A_PLAY_DUEL, A_PLAY_ROUTE, A_PLAY_HEX, A_LEADERS, A_PROFILE, A_EXIT_NOW,
     A_SLOT = 80,
-    A_DIGIT = 100, A_MENU_NUM = 200, A_TAB = 300, A_TABLE_DIGIT = 400, A_RECORD = 500, A_PICK_COMMAND = 600
+    A_DIGIT = 100, A_TAB = 300, A_TABLE_DIGIT = 400, A_RECORD = 500, A_PICK_COMMAND = 600
 };
 
 enum Command { CMD_HINT, CMD_HELP, CMD_TABLE, CMD_SAVE, CMD_STATUS, CMD_RESTART, CMD_MENU, CMD_END, CMD_COUNT };
@@ -62,8 +64,9 @@ typedef struct {
     View view;
     Mode mode;
     Difficulty difficulty;
-    int focus, depth, dirty, quitting;
-    BackLink back[5];
+    int focus, depth, dirty, quitting, submenu;
+    /* Lobby, group, leaderboard, archive and playback can each open overlays. */
+    BackLink back[8];
     uint64_t now, opened_at, repaint_at, impact_at, finish_at, greet_at, notice_until, cue_at;
     SoundScene scene;
     SoundCue next_cue;
@@ -91,7 +94,7 @@ typedef struct {
     Checkpoint saves[2];
     int save_state[2];
     DuelMatch match;
-    int duel_turn;
+    int duel_turn, duel_series, duel_edit; /* 0 when idle, otherwise P1 or P2 */
     char duel_name[2][NAME_LEN];
     NameStage name_stage;
     char name[NAME_LEN];

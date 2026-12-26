@@ -24,8 +24,8 @@
 #define COMMON_LVB_TRAILING_BYTE 0x0200
 #endif
 
-#define MAX_W 160
-#define MAX_H 56
+#define MAX_W TC_MAX_W
+#define MAX_H TC_MAX_H
 #define MAX_TARGETS 96
 #define VT_SIZE (MAX_W * MAX_H * 47 + 4096)
 typedef struct { unsigned char r, g, b; WORD native; } Color;
@@ -150,9 +150,73 @@ static void daylight_palette(int mint)
     ramp(TC_CLUE+10,   TC_CLUE+15,   0x8b7bf5, 0x2b4ccc, 1);
 }
 
+/* The landscape colors are independent of UI ink. Their low-resolution
+   console equivalents use the same brightness and dominant RGB channels. */
+static void art_colors(int first, const unsigned *rgb, int count)
+{
+    int i;
+    for (i = 0; i < count; ++i) {
+        unsigned r = rgb[i] >> 16, g = (rgb[i] >> 8) & 255, b = rgb[i] & 255;
+        unsigned peak = r > g ? r : g;
+        unsigned limit;
+        if (b > peak) { peak = b; }
+        limit = peak * 2 / 3;
+        palette[first + i] = (Color){ r, g, b, peak < 80 ? 0 :
+            (peak > 184 ? 8 : 0) | (r > limit ? 4 : 0) | (g > limit ? 2 : 0) | (b > limit ? 1 : 0) };
+    }
+}
+
+static void scenery_palette(int day, int mint)
+{
+    static const unsigned sprite[] = {
+        0x302956, 0xfffcf1, 0x64e2df, 0x3898b8, 0xff90b6, 0xc54f91, 0xff8951, 0xffdf88, 0xb7fff6, 0xffd4dc
+    };
+    static const unsigned lake[] = {
+        0x479bee, 0x59b5f3, 0x77cff8, 0x97e3fa, 0xb9eff9, 0xe1f6ee, 0xfff1bd, 0xffda85,
+        0xfffbdc, 0xffffff, 0xd6eaff, 0x93bddf, 0x729dd3, 0x6982ba, 0x54669e, 0x386786,
+        0x5cbaad, 0x31939a, 0x216a81, 0x154765, 0x112f51, 0x8de4e4, 0x44cbd9, 0x27a0be,
+        0x117ea2, 0x205d84, 0xc2f69e, 0x72ca70, 0x37966e, 0xfa745e, 0xb34153, 0x783d56
+    };
+    static const unsigned lava[] = {
+        0x282353, 0x43296b, 0x67337c, 0x883c83, 0xb3457c, 0xda5072, 0xfd685e, 0xff9065,
+        0xffb565, 0xffdc89, 0xfff5bf, 0xffded0, 0xf998ac, 0xda6081, 0x933c69, 0x5d2f5c,
+        0x382349, 0x291e3f, 0x1e1734, 0x151328, 0x44203d, 0x84263c, 0xd0393e, 0xff5729,
+        0xff8f3c, 0xffc25d, 0xfff3a0, 0xffdfeb, 0xdba3f5, 0xa25dd6, 0xef7292, 0xffbdb0
+    };
+    if (day) {
+        ramp(TC_CANVAS, TC_CANVAS + 31, mint ? 0xbfe8eb : 0xc6d5fb, mint ? 0xeafff4 : 0xf3f0ff, 15);
+        ramp(TC_CANVAS + 32, TC_CANVAS + 63, mint ? 0xeafff4 : 0xf3f0ff, mint ? 0xffebc6 : 0xffdecc, 15);
+        ramp(TC_CLOUD, TC_CLOUD + 7, mint ? 0xdaffff : 0xe2ebff, 0xfffdf4, 15);
+        ramp(TC_HILLS, TC_HILLS + 11, mint ? 0xb7dad7 : 0xc2cdf0, mint ? 0xeaf8dd : 0xffe3df, 7);
+        ramp(TC_P1, TC_P1 + 7, 0xe9faf5, 0xd1ede7, 7);
+        ramp(TC_P2, TC_P2 + 7, 0xfff0f6, 0xf6dbe7, 7);
+        palette[TC_SHEET] = (Color){255, 254, 253, 15};
+        palette[TC_SHADOW] = (Color){193, 190, 220, 7};
+    } else {
+        ramp(TC_CANVAS, TC_CANVAS + 31, mint ? 0x031925 : 0x0c112a, mint ? 0x0c343c : 0x232850, 0);
+        ramp(TC_CANVAS + 32, TC_CANVAS + 63, mint ? 0x0c343c : 0x232850, mint ? 0x21433f : 0x492e56, 0);
+        ramp(TC_CLOUD, TC_CLOUD + 7, mint ? 0x143a48 : 0x303567, mint ? 0x69a7a1 : 0x948bcb, 8);
+        ramp(TC_HILLS, TC_HILLS + 11, mint ? 0x071a24 : 0x0d1229, mint ? 0x163e41 : 0x393464, 0);
+        ramp(TC_P1, TC_P1 + 7, 0x133947, 0x132838, 3);
+        ramp(TC_P2, TC_P2 + 7, 0x462640, 0x2e2038, 5);
+        palette[TC_SHEET] = (Color){20, 24, 44, 0};
+        palette[TC_SHADOW] = (Color){8, 10, 25, 0};
+    }
+    ramp(TC_ORBIT, TC_ORBIT + 7, mint ? 0x0a3044 : 0x232054, mint ? 0x165c69 : 0x494093, 1);
+    ramp(TC_ORBIT + 8, TC_ORBIT + 15, 0x5345a8, 0x96f9ff, 9);
+    ramp(TC_ORBIT + 16, TC_ORBIT + 23, day ? 0x67dcec : 0xb6fdf7, mint ? 0x175f94 : 0x4936a4, 11);
+    ramp(TC_ORBIT + 24, TC_ORBIT + 27, day ? 0xffcb70 : 0xfff3c4, mint ? 0xfc9967 : 0xed71b1, 14);
+    ramp(TC_ORBIT + 28, TC_ORBIT + 31, 0xffcde6, 0xbb91fb, 13);
+    palette[TC_BANNER_INK] = (Color){255, 255, 255, 15};
+    art_colors(TC_SPRITE, sprite, 10);
+    art_colors(TC_LAKE, lake, 32);
+    art_colors(TC_LAVA, lava, 32);
+}
+
 static void init_palette(void)
 {
     memcpy(palette, original, sizeof(palette));
+    scenery_palette(current_light, current_theme == 1);
     if (current_light) { daylight_palette(current_theme == 1); return; }
     palette[TC_RAISED] = (Color){ 37, 46, 73, 1 };
     ramp(TC_GRADIENT, TC_GRADIENT+15, 0xb99bff, 0x859fff, 13);
@@ -184,7 +248,8 @@ int tc_gradient(int column, int width)
 
 typedef struct {
     unsigned code;
-    unsigned char fg, bg, width;
+    unsigned short fg, bg;
+    unsigned char width;
 } Cell;
 
 typedef struct { TcRect rect; int id; } Hit;
@@ -488,10 +553,26 @@ void tc_pixel(int x, int y, unsigned glyph, int foreground, int background)
     if (background == TC_KEEP_BG) { background = con.frame[y][x].bg; }
     erase_span(x, y);
     if (width == 2) { erase_span(x + 1, y); }
-    con.frame[y][x] = (Cell){ glyph, (unsigned char)foreground, (unsigned char)background, (unsigned char)width };
+    con.frame[y][x] = (Cell){ glyph, (unsigned short)foreground, (unsigned short)background, (unsigned char)width };
     if (width == 2) {
-        con.frame[y][x + 1] = (Cell){ 0, (unsigned char)foreground, (unsigned char)background, 0 };
+        con.frame[y][x + 1] = (Cell){ 0, (unsigned short)foreground, (unsigned short)background, 0 };
     }
+}
+
+/* Composite into unused canvas only, after the feedback wave. Text and the
+   trailing cell of a CJK glyph must share one background, even on a ridge. */
+void tc_backdrop_pixel(int x, int y, int upper, int lower, unsigned star, int ink)
+{
+    Cell *cell;
+    if (x < 0 || y < 0 || x >= con.w || y >= con.h) { return; }
+    cell = &con.frame[y][x];
+    if (cell->bg != TC_BLACK || !cell->width) { return; }
+    if (cell->code == ' ' && cell->fg == TC_BLACK && (star || upper != lower)) {
+        cell->code = star ? star : 0x2580;
+        cell->fg = (unsigned short)(star ? ink : upper);
+    } else if (cell->code == 0x2584) { lower = upper; }
+    cell->bg = (unsigned short)lower;
+    if (cell->width == 2) { cell[1].bg = cell->bg; }
 }
 
 static int surface_tint(int color, int shade)
@@ -515,14 +596,19 @@ void tc_light(int x, int y, unsigned accent, int foreground, int shade)
     /* Only decorate blank margins, never the spaces within a text label. */
     if (cell->code == ' ' && cell->fg == TC_BLACK && cell->bg == TC_BLACK && accent) {
         cell->code = accent;
-        cell->fg = (unsigned char)foreground;
+        cell->fg = (unsigned short)foreground;
     }
     /* The top and bottom of padded buttons paint their face with foreground ink. */
     if (cell->code == 0x2580 || cell->code == 0x2584) {
-        cell->fg = (unsigned char)surface_tint(cell->fg, shade);
+        cell->fg = (unsigned short)surface_tint(cell->fg, shade);
     }
-    cell->bg = (unsigned char)surface_tint(cell->bg, shade);
-    if (cell->width == 2) { cell[1].bg = cell->bg; }
+    cell->bg = (unsigned short)surface_tint(cell->bg, shade);
+    /* A bright wave can pass behind both the status text and muted labels. */
+    if (!current_light && (cell->bg - (shade >= TC_CLUE ? TC_CLUE : TC_IMPACT)) >= 7 &&
+        (cell->fg == TC_MUTED || cell->fg == TC_DANGER)) {
+        cell->fg = cell->fg == TC_DANGER ? TC_WHITE : TC_PAPER;
+    }
+    if (cell->width == 2) { cell[1].bg = cell->bg; cell[1].fg = cell->fg; }
 }
 
 void tc_fill(TcRect box, unsigned glyph, int foreground, int background)

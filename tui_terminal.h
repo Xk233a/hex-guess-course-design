@@ -3,6 +3,9 @@
 
 #include <stdint.h>
 
+#define TC_MAX_W 160
+#define TC_MAX_H 56
+
 enum TcColor {
     TC_KEEP_BG = -1, /* Overlay a glyph on the existing cell background. */
     /* TC_BLACK is the canvas and focus label, TC_WHITE is the strongest ink. */
@@ -14,7 +17,11 @@ enum TcColor {
     TC_SKY = TC_GRADIENT + 32, TC_FOCUS = TC_SKY + 24,
     TC_FIREWORK = TC_FOCUS + 16, TC_IMPACT = TC_FIREWORK + 20,
     TC_CLUE = TC_IMPACT + 16, TC_RAISED = TC_CLUE + 16,
-    TC_CITY, TC_MOON = TC_CITY + 8, TC_COLORS = TC_MOON + 8
+    TC_CITY, TC_MOON = TC_CITY + 8,
+    TC_CANVAS = TC_MOON + 8, TC_CLOUD = TC_CANVAS + 64, TC_HILLS = TC_CLOUD + 8,
+    TC_ORBIT = TC_HILLS + 12, TC_BANNER_INK = TC_ORBIT + 32,
+    TC_SHEET, TC_SHADOW, TC_P1, TC_P2 = TC_P1 + 8, TC_SPRITE = TC_P2 + 8,
+    TC_LAKE = TC_SPRITE + 10, TC_LAVA = TC_LAKE + 32, TC_COLORS = TC_LAVA + 32
 };
 
 typedef struct { int x, y, w, h; } TcRect;
@@ -40,6 +47,7 @@ void tc_clear_private(void);
 void tc_clear_targets(void);
 
 void tc_pixel(int x, int y, unsigned glyph, int foreground, int background);
+void tc_backdrop_pixel(int x, int y, int upper, int lower, unsigned star, int ink);
 void tc_light(int x, int y, unsigned accent, int foreground, int shade);
 void tc_fill(TcRect box, unsigned glyph, int foreground, int background);
 void tc_line(int x, int y, int length, unsigned glyph, int foreground, int background);

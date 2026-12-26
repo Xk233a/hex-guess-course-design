@@ -248,7 +248,7 @@ static int cloud_pixel(int x, int y, int h, int drift)
     if (row < 0 || row >= 5 * scale) { return -1; }
     col = (x / scale + 36 - drift + (low ? 4 : 14)) % 36;
     if (col >= 16 || cloud[row / scale][col] == ' ') { return -1; }
-    return cloud[row / scale][col] == '#' ? TC_BLACK : TC_SKY + 17;
+    return cloud[row / scale][col] == '#' ? TC_BANNER_INK : TC_SKY + 17;
 }
 
 static int sky_pixel(const Sky *s, int x, int y)
@@ -304,29 +304,20 @@ static void stars(TcRect a, const Sky *sky, uint64_t now, int reduced)
     }
 }
 
-void art_scene(TcRect a, int left, int reveal, enum CharacterMood mood, uint64_t now, int reduced)
+static void heroine(TcRect a, int left, int reveal, enum CharacterMood mood, uint64_t now, int reduced, const Sky *sky)
 {
     const Portrait *p;
     int x, y, x0, y0, blink;
-    Sky sky = { a.w, a.h * 2, left + (a.w - left) * 29 / 100, tc_is_light(),
-                reduced ? 0 : (int)((now / 640) % 36) };
+    int headroom = sky ? 0 : a.h / 4;
     int limit = (int)(sizeof(portraits) / sizeof(portraits[0]));
     int i = 0;
-    if (a.w < 1 || a.h < 1) { return; }
-    for (y = 0; y < a.h; ++y) {
-        for (x = 0; x < a.w; ++x) {
-            int top = sky_pixel(&sky, x, 2 * y);
-            int bottom = sky_pixel(&sky, x, 2 * y + 1);
-            tc_pixel(a.x + x, a.y + y, top == bottom ? ' ' : 0x2580, top, bottom);
-        }
-    }
-    if (!sky.day) { stars(a, &sky, now, reduced); }
     if (!reveal) { return; }
-    while (i < limit && (portraits[i].w > a.w - left || portraits[i].h > a.h * 2)) { ++i; }
+    while (i < limit && (portraits[i].w > a.w - left || portraits[i].h > (a.h - headroom) * 2)) { ++i; }
     if (i == limit) { return; }
     p = &portraits[i];
     x0 = left + (a.w - left - p->w) * 2 / 3;
     y0 = a.h - p->h * reveal / 200;
+    if (!sky) { art_planet((TcRect){ a.x, a.y, a.w, y0 }); }
     blink = !reduced && now % 4600 >= 4460 ? 3 : 0;
     for (y = y0; y < a.h; ++y) {
         for (x = x0; x < x0 + p->w; ++x) {
@@ -334,8 +325,12 @@ void art_scene(TcRect a, int left, int reveal, enum CharacterMood mood, uint64_t
             int top = portrait_pixel(p, x - x0, row, blink, -1);
             int bottom = portrait_pixel(p, x - x0, row + 1, blink, -1);
             if (top < 0 && bottom < 0) { continue; }
-            if (top < 0) { top = sky_pixel(&sky, x, 2 * y); }
-            if (bottom < 0) { bottom = sky_pixel(&sky, x, 2 * y + 1); }
+            if (!sky && (top < 0 || bottom < 0)) {
+                tc_pixel(a.x + x, a.y + y, top < 0 ? 0x2584 : 0x2580, top < 0 ? bottom : top, TC_KEEP_BG);
+                continue;
+            }
+            if (top < 0) { top = sky_pixel(sky, x, 2 * y); }
+            if (bottom < 0) { bottom = sky_pixel(sky, x, 2 * y + 1); }
             tc_pixel(a.x + x, a.y + y, top == bottom ? 0x2588 : 0x2580, top, bottom);
         }
     }
@@ -346,36 +341,26 @@ void art_scene(TcRect a, int left, int reveal, enum CharacterMood mood, uint64_t
     }
 }
 
-/* A calm ridge and a steep summit identify the two difficulty choices. */
-void art_peaks(TcRect a, int hard, int active)
+void art_scene(TcRect a, int left, int reveal, enum CharacterMood mood, uint64_t now, int reduced)
 {
-    int x, y, h = 2 * a.h;
-    int day = tc_is_light();
-    int radius = max_int(2, h / 5);
-    for (x = 0; x < a.w; x++) {
-        int dx = x - a.w * (hard ? 2 : 3) / 5;
-        int distance = abs(x - a.w * (hard ? 3 : 2) / 5);
-        int peak = hard ? h / 7 + distance : h * 2 / 5 + distance / 2;
-        int back = h * 2 / 3 - abs(x - a.w / 2) / 4;
-        int foot = h - 1 - abs(x - a.w * 3 / 5) / 4;
-        int top = 0;
-        for (y = 0; y < h; ++y) {
-            int dy = y - h / 3;
-            int color = TC_SKY + min_int(23, (hard ? 3 : 0) + y * 26 / h);
-            if (dx * dx + dy * dy < radius * (radius + 1)) { color = TC_MOON + 2; }
-            else if (!day && scatter((uint32_t)(y * 71 + x)) % 39 == 7) { color = TC_GLOW5; }
-            if (y >= back) { color = TC_CITY + 6; }
-            if (y >= peak) {
-                int snow = hard && y < h / 3 + (x * 11 % 3);
-                color = snow ? (day ? TC_BLACK : TC_MOON + 5) :
-                        x < a.w * (hard ? 3 : 2) / 5 ? TC_CITY + 4 : TC_CITY + 2;
-            }
-            if (y >= foot) { color = TC_CITY; }
-            if (!active && color >= TC_SKY && color < TC_FOCUS) { color = TC_SKY + (color - TC_SKY) * 3 / 4; }
-            if (!(y % 2)) { top = color; }
-            else { tc_pixel(a.x + x, a.y + y / 2, top == color ? ' ' : 0x2580, top, color); }
+    int x, y;
+    Sky sky = { a.w, a.h * 2, left + (a.w - left) * 29 / 100, tc_is_light(),
+                reduced ? 0 : (int)((now / 640) % 36) };
+    if (a.w < 1 || a.h < 1) { return; }
+    for (y = 0; y < a.h; ++y) {
+        for (x = 0; x < a.w; ++x) {
+            int top = sky_pixel(&sky, x, 2 * y);
+            int bottom = sky_pixel(&sky, x, 2 * y + 1);
+            tc_pixel(a.x + x, a.y + y, top == bottom ? ' ' : 0x2580, top, bottom);
         }
     }
+    if (!sky.day) { stars(a, &sky, now, reduced); }
+    heroine(a, left, reveal, mood, now, reduced, &sky);
+}
+
+void art_heroine(TcRect a, enum CharacterMood mood, uint64_t now, int reduced)
+{
+    heroine(a, 0, 100, mood, now, reduced, NULL);
 }
 
 void art_lock(TcRect a, int open, int color, int background)

@@ -450,9 +450,8 @@ void ui_arena(const TuiApp *a, Layout l)
     } else {
         snprintf(meta, sizeof(meta), "%s   %s", tui_player(a), difficulty_name(a->difficulty));
     }
-    ui_title(l, classic ? (decimal ? "01" : "09") : a->mode == MODE_DAILY ? "D" : a->mode == MODE_SPRINT ? "T" :
-             a->mode == MODE_LESSON ? "L" : a->mode == MODE_DUEL ? "04" : a->mode == MODE_ROUTE ? "03" : "02",
-             tui_mode_name(a->mode), !classic && b.w < 52 ? NULL : meta);
+    ui_menu_title(l, ui_mode_action(a->mode),
+                  tui_mode_name(a->mode), !classic && b.w < 52 ? NULL : meta);
     if ((l.compact || b.w < 52) && !classic) {
         int x = b.x + 7 + tc_text_width(tui_mode_name(a->mode)) + 1;
         tc_text(x, b.y, b.x + b.w - x, TC_MUTED, TC_BLACK, meta);
@@ -493,8 +492,9 @@ static void badges(TcRect row, int unlocked)
         }
     }
     if (needed - 2 > row.w) {
+        MenuPath path = ui_menu_path(A_PROFILE);
         char label[80];
-        snprintf(label, sizeof(label), "✦ 解锁 %d 个成就 · 大厅按 8 查看", count);
+        snprintf(label, sizeof(label), "✦ 解锁 %d 个成就 · 大厅 %d → %d 查看", count, path.group, path.item);
         tc_center(row, TC_CYAN, TC_BLACK, label);
         return;
     }
@@ -549,9 +549,8 @@ void ui_result(const TuiApp *a, Layout l)
     char line[180];
     const char *subtitle = lesson ? "示例局 · 不计战绩" : !classic && a->new_record ? "个人新纪录" :
                            won ? "解码完成" : "再试一次吧";
-    ui_title(l, classic ? (a->mode == MODE_DECIMAL ? "01" : "09") : lesson ? "L" : daily ? "D" :
-             a->mode == MODE_SOLO ? "02" : "03", lesson ? "教学完成" : daily ? "每日挑战" : "回合结算",
-             hero_h < 6 ? NULL : classic ? tui_mode_name(a->mode) : difficulty_name(a->difficulty));
+    ui_menu_title(l, ui_mode_action(a->mode), lesson ? "教学完成" : daily ? "每日挑战" : "回合结算",
+                  hero_h < 6 ? NULL : classic ? tui_mode_name(a->mode) : difficulty_name(a->difficulty));
     art_companion((TcRect){ x + b.w - face_w, top + ui_min(0, hero_h - 6), face_w, ui_max(6, hero_h) },
                   TC_BLACK, won ? HEROINE_WIN : HEROINE_MISS);
     tc_center((TcRect){ x, top, summary_width, 1 }, won ? TC_MINT : TC_DANGER, TC_BLACK,

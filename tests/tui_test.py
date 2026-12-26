@@ -273,6 +273,13 @@ def test_replay_controls(directory):
         t.go("\r", "第 1/3 步", "玩家01")
         t.go("\x1b", "18–20/20")
         t.go("\x1b", "榜单与回放")
+        # 从二级菜单进入回放，再连续打开说明、对照表和设置。
+        t.go("51r\r", "第 1/3 步", "玩家20")
+        t.go("\x1bOP", "玩法说明", "1  操作")
+        t.go("\x1bOQ", "十六进制对照")
+        t.go("\x1b[21~", "声音与动效")
+        for title in ("十六进制对照", "玩法说明", "第 1/3 步", "对局回放", "分类榜", "0  返回大厅", "密码破译"):
+            t.go("\x1b", title)
     assert path.read_bytes() == original
     print("PASS 40×16 回放、鼠标滚动、自动播放、前后单步与窗口缩放")
 
@@ -287,12 +294,13 @@ def test_matches(directory, width, height, motion):
         t.go("\x1b[C\x1b[C", "第 3/4 步", "重复", absent=("1F2",))
         for title in ("对局回放", "破译成功", "榜单与回放"):
             t.go("\x1b", title)
-        t.go("5", "单局 · 简单", "Player", "102")
+        t.go("51", "单局 · 简单", "Player", "102")
         t.go("\x1b[C", "单局 · 困难", "本组暂无")
-        t.go("\x1b", "榜单与回放")
-        t.go("41", "直接回车使用 Player")
-        t.go("\rBob\r", "选择赛制", "三局两胜")
-        t.go("2", "第1局", "P1")
+        t.go("\x1b", "榜单与回放", "0  返回大厅", "切换玩家")
+        t.go("0", "5 榜单与回放", "经典猜数")
+        t.go("31", "P1  Player", "P2 改名")
+        t.go("\t\tBob\r2", "P2  Bob", "◆ 2 三局两胜")
+        t.go("\r", "第1局", "P1")
         t.go("F80\r", "玩家 2 已准备", absent=("F80", "搭档", "▐"))
         assert "F80" not in path.read_text(encoding="utf-8")
         t.go("\r", "第1局", "P2", "等你出招", absent=("▐",))
@@ -304,7 +312,7 @@ def test_matches(directory, width, height, motion):
         assert len(path.read_text(encoding="utf-8").splitlines()) == 5
         assert "games=3" in (directory / "profile.txt").read_text(encoding="utf-8")
         t.go("\x1b", "榜单与回放")
-        t.go("31\r", "机会 8/8")
+        t.go("411\r", "机会 8/8")
         for secret in ("091", "761"):
             t.go(secret + "\r", "下一关")
             t.go("\r", "机会 8/8", absent=("下一关",))
@@ -312,8 +320,8 @@ def test_matches(directory, width, height, motion):
         t.go("\x1b", "榜单与回放")
         assert "闯关三关·简单" in (directory / "leaderboard.txt").read_text(encoding="utf-8")
         before = {p: p.read_bytes() for p in directory.glob("*.txt")}
-        t.go("41\rBob\r", "选择赛制")
-        t.go("1", "机会 8/8")
+        t.go("31\t\tBob\r", "开始对战", "P2  Bob")
+        t.go("1\r", "机会 8/8")
         t.go("/HINT\r" * 2 + "125\r" * 6, "玩家 2 已准备", absent=("125", "搭档", "▐"))
         t.go("\x1b", "取消本场对战", absent=("125",))
         t.go("\x1b[C\r", "榜单与回放")
@@ -330,8 +338,8 @@ def test_matches(directory, width, height, motion):
 
 def test_challenges(directory):
     with game(directory, 40, 16) as t:
-        t.click(20, 15)
-        t.expect("新手教学", "输入 3BF")
+        click_label(t, "帮助与教学", "新手教学", "十六进制表")
+        click_label(t, "新手教学", "输入 3BF")
         t.go("ABC\r", "检查一下", "机会 8/8", "按示例再试一次")
         t.go("3BF\r", "第 2/3 步", "错位", "找到线索", absent=("按示例再试一次",))
         t.resize(88, 27)
@@ -385,7 +393,7 @@ def test_profiles(directory):
         t.go(settings, "◆ 青绿", "闪烁 关", "◆ 白天模式")
         t.go("\x1b", "榜单与回放")
         t.go("c", "存档续玩", "机会 7/8")
-        t.go("2", "已恢复存档", "机会 7/8", "找到线索", absent=("▐",))
+        t.go("1", "已恢复存档", "机会 7/8", "找到线索", absent=("▐",))
         assert not path.exists()
         t.go("2\r", "破译成功", "140  分")
         t.go("\x1b", "榜单与回放")
@@ -397,9 +405,13 @@ def test_profiles(directory):
 def companion_pixels(t):
     # 只取右侧记录下方的半块像素，排除提示文字、边缘光效和左侧数字。
     pixels = {}
+    margin = 3 if t.width >= 78 else 1
+    left = t.width - margin - max(16, (t.width - 2 * margin) * 2 // 5)
+    # 宽屏下工具栏上方还有一行画布，光波退去后会重新绘出波纹。
+    wide = t.width - 2 * margin >= 70 and t.height >= 21
     for y, row in enumerate(t.frame(colors=True)):
-        if 6 <= y < t.height - 2:
-            for x in range(t.width * 57 // 100, t.width - 1):
+        if 6 <= y < t.height - (4 if wide else 3):
+            for x in range(left, t.width - margin):
                 char, fg, bg = row[x]
                 if char in ("▀", "█"):
                     pixels[x, y * 2] = fg
@@ -446,7 +458,7 @@ def test_arena_feedback(directory):
         t.go("125\r", "猜过了哦", "已猜过", "扣 3 分")
         expect_pulse(t)
         t.go("\x1b[17~", "进度已保存")  # F6
-        t.go("c2", "已恢复存档", "猜过了哦", absent=("▐",))
+        t.go("c1", "已恢复存档", "猜过了哦", absent=("▐",))
         t.go("G", "检查一下", "不支持这个字符")
         expect_pulse(t)
         t.go("\x1b[21~", "声音与动效", absent=("▐", "猜过了哦"))
@@ -469,7 +481,7 @@ def test_classic_feedback(directory):
         t.go("3\r", "破译成功", "正确答案  3", absent=("▐",))
         t.go("\x1b", "榜单与回放")
         t.resize(88, 27)
-        t.go("9", "经典十六进制", "等你出招")
+        t.go("42", "4-2", "经典十六进制", "等你出招")
         t.go("\r", "需要输入三位", "检查一下")
         expect_pulse(t)
         # 密码三位不重复，经典模式输入 000 永远不会猜中。
@@ -514,9 +526,11 @@ def test_companion_and_fireworks(directory):
     print("PASS 搭档位于猜测记录下方、表情随反馈切换、胜利烟花与精简动效")
 
 
-def locate(t, label):
+def locate(t, label, last=False):
     """返回实际控制台的零基列和行，中文后的空延续格也占一列。"""
-    for y, row in enumerate(t.frame()):
+    cells = t.frame()
+    for y in (reversed(range(t.height)) if last else range(t.height)):
+        row = cells[y]
         line = "".join(row)
         if label in line:
             start = line.index(label)
@@ -538,7 +552,11 @@ def check_paper(t, *labels):
 
     cells = t.frame(colors=True)
     for row in (cells[0], cells[-1]):
-        assert row[0][2] == row[-1][2] == (255, 255, 255), "清屏或缩放后留有暗色边角"
+        for x in (0, -1):
+            bg = row[x][2]
+            assert bg and min(bg) >= 180, ("清屏或缩放后留有暗色边角", bg)
+            if t.width > 160 or t.height > 56:
+                assert bg == (255, 255, 255), "超出画布的区域应当清空"
     for label in labels:
         x, y = locate(t, label)
         _, fg, bg = cells[y][x]
@@ -561,7 +579,7 @@ def test_day_night(directory):
         assert len(colors) >= 6 and all(r == g == b for r, g, b in colors)
         check_paper(t, "◆ 黑白", "闪烁 关")
         t.go("M", "◆ 黑夜模式", "◆ 黑白")
-        assert t.frame(True)[0][0][2] == (0, 0, 0)
+        assert max(t.frame(True)[0][0][2]) < 40
         t.go("t\x1b", "切到白天", "密码破译")
         t.go("m", "切到黑夜", "密码破译")
         for w, h in ((40, 16), (80, 24), (168, 60), (100, 36)):
@@ -572,7 +590,7 @@ def test_day_night(directory):
             cells = t.frame(True)
             assert cells[y][x][1] == (255, 255, 255) and cells[y][x][2] != cells[y][x + 6][2]
         click_label(t, "切到黑夜", "切到白天")
-        assert t.frame(True)[0][0][2] == (10, 13, 24)
+        assert t.frame(True)[0][0][2] == (12, 17, 42)
         click_label(t, "切到白天", "切到黑夜")
         t.go("\r", "选择难度")  # 点击昼夜开关不抢走菜单焦点。
         t.go("\x1b", "榜单与回放")
@@ -587,38 +605,44 @@ def test_day_night(directory):
 
 
 def test_modern_hall(directory):
-    names = ("退出", "经典猜数", "密码破译", "三关试炼", "双人对战",
-             "榜单与回放", "十六进制表", "玩法说明", "个人档案", "经典 HEX")
+    direct = ("经典猜数", "密码破译", "双人对战")
+    groups = ("4 更多玩法", "5 榜单与回放", "6 帮助与教学")
+    names = direct + groups + ("0  退出",)
     with game(directory, 40, 16) as t:
         t.resize(38, 15)
         t.expect("请扩大窗口至 40×16", absent=names)
         t.send("2")  # 窗口过小时不得误选隐藏的菜单。
-        # ConPTY 异步转发输入，立即调整窗口会让按键在恢复后才送达。
         time.sleep(0.2)
         t.expect("请扩大窗口至 40×16", absent=("选择难度",))
         for w, h in ((40, 16), (56, 23), (80, 24), (160, 56), (100, 36)):
-            if (t.width, t.height) != (w, h):
-                t.resize(w, h)
-            t.expect(*names, "F10 设置", "D 每日", "P 玩家" if w < 62 else "P 切换玩家")
-            positions = [locate(t, s) for s in names]
+            t.resize(w, h)
+            t.expect(*names, "F10 设置", absent=("D 每日", "个人档案", "经典 HEX", "新手教学"))
             cells = t.frame(colors=True)
+            positions = [locate(t, s) for s in direct]
             for i, (x, y) in enumerate(positions):
-                assert cells[y][x - 3][0] == str(i), (w, h, names[i], t.text())
-                if i % 5:
+                assert cells[y][x - 4][0] == str(i + 1), (w, h, direct[i], t.text())
+                if i:
                     assert x == positions[i - 1][0] and y > positions[i - 1][1]
-                if i >= 5:
-                    assert x > positions[i - 5][0] and y == positions[i - 5][1]
-            x, y = positions[2]
-            # 选中项有渐变底色，深色文字必须保持清晰。
+            positions2 = [locate(t, s) for s in groups]
+            assert len({y for _, y in positions2}) == 1 and positions2 == sorted(positions2)
+            assert positions[-1][1] < positions2[0][1] < locate(t, names[-1])[1]
+            x, y = positions[1]
             _, fg, bg = cells[y][x]
             assert fg and bg and sum(bg) > sum(fg) + 300 and bg != cells[y][x + 6][2]
-            if w >= 80:
-                sky = {rgb for row in cells[4:-4] for _, _, rgb in row[w * 2 // 3:] if rgb}
+            if w >= 56:
+                sky = {rgb for row in cells[4:] for _, _, rgb in row[w * 2 // 3:] if rgb}
                 assert len(sky) >= 16, f"夜景或立绘丢失 {w}×{h}"
+            # 右边缘和左边缘是同一个渐变画布，保留右下立绘和海面。
+            assert len({row[0][2] for row in cells if row[0][2]}) >= 8
+            assert len({c[2] for c in cells[0] if c[2]}) >= 8
         t.go("\x1b[A", "从 0 到 9")
-        t.go("\x1b[C", "查看十六进制")
-        t.go("\r", "十六进制对照", "BIN")
-        t.go("\x1b", "榜单与回放")
+        t.go("\x1b[B\x1b[B", "同屏轮流猜")
+        t.go("\x1b[B\x1b[C\r", "新手教学", "十六进制表", "玩法说明")
+        t.go("\x1b[B\r", "十六进制对照", "BIN")
+        t.go("\x1b", "0  返回大厅", "十六进制表")
+        t.go("\r", "十六进制对照", "BIN")  # 返回后保留第二项焦点。
+        t.go("\x1b", "0  返回大厅")
+        t.go("0", "榜单与回放")
         click_label(t, "F10 设置", "◆ 蓝紫", "音量 70%")
         click_label(t, "◇ 青绿", "◆ 青绿")
         click_label(t, "◇ 黑白", "◆ 黑白")
@@ -638,10 +662,135 @@ def test_modern_hall(directory):
     print("PASS 不同尺寸的菜单顺序、渐变对比度、夜景、键盘导航和点击切换主题及难度")
 
 
+def test_scenery(directory):
+    def inks(cells, left, right, top, bottom):
+        return {v for row in cells[top:bottom] for char, fg, bg in row[left:right]
+                for v in (fg if char.strip() else None, bg if char != "█" else None) if v}
+
+    with game(directory, 100, 36) as t:
+        for light in (False, True):
+            if light:
+                t.go("m", "切到黑夜", "密码破译")
+            home = t.frame(True)
+            # 右侧沿用整屏天空，在角色旁边仍能看到湖面和渐变。
+            ring = (255, 203, 112) if light else (255, 243, 196)
+            assert ring in inks(home, 55, 97, 4, 14)
+            assert len({row[96][2] for row in home[4:]}) >= 15
+            t.go("3", "选择难度", "8 次机会", "5 次机会")
+            cards = t.frame(True)
+            lake, lava = inks(cards, 3, 49, 9, 25), inks(cards, 51, 97, 9, 25)
+            assert len(lake) >= 25 and len(lava) >= 25
+            assert (71, 155, 238) in lake - lava and (255, 87, 41) in lava - lake
+            t.go("1", "P1 改名", "P2 改名", "开始对战")
+            duel = t.frame(True)
+            cat, bunny = inks(duel, 6, 47, 15, 22), inks(duel, 53, 94, 15, 22)
+            assert (56, 152, 184) in cat - bunny and (197, 79, 145) in bunny - cat
+            assert ring in inks(duel, 50, 97, 4, 9)
+            t.go("\x1b", "经典猜数", "密码破译")
+    print("PASS 昼夜共享背景、星环、湖畔与火山插画及双人角色区分")
+
+
+def test_nested_menus(directory):
+    menus = {
+        "4": ("三关试炼", "经典 HEX", "每日挑战", "限时连胜", "存档续玩"),
+        "5": ("排行榜", "对局回放", "个人档案", "切换玩家"),
+        "6": ("新手教学", "十六进制表", "玩法说明"),
+    }
+    with game(directory, 40, 16) as t:
+        for number, labels in menus.items():
+            t.go(number, "0  返回大厅", *labels, absent=("经典猜数", "密码破译"))
+            cells = t.frame()
+            for index, label in enumerate(labels, 1):
+                x, y = locate(t, label)
+                assert cells[y][x - 4] == str(index), (label, t.text())
+            # 不在当前组内的数字不会穿透到大厅，M 仍可切换模式。
+            t.go("6m", "切到黑夜", "0  返回大厅", *labels)
+            t.go("m", "切到白天", "0  返回大厅", *labels)
+            t.go("0", "密码破译", "榜单与回放")
+        # 同一数字由所在菜单解释，0 只从分组页退回大厅。
+        for keys, label in (("41", "选择难度"), ("43", "开始挑战"), ("44", "60 秒"),
+                            ("45", "暂无存档"), ("51", "分类榜"), ("52", "暂无回放"),
+                            ("53", "个人档案"), ("54", "新建档案"),
+                            ("62", "十六进制对照"), ("63", "1  操作")):
+            t.go(keys, label, "-".join(keys), absent=("0  返回大厅", "经典猜数"))
+            t.go("\x1b", "0  返回大厅", *menus[keys[0]])
+            t.go("0", "密码破译", "经典猜数")
+        t.go("61", "6-1", "新手教学", "输入 3BF")
+        t.go("/MENU\r", "密码破译", "经典猜数")
+        # 窄屏下成就列表会折叠，结算提示也必须指向当前的个人档案入口。
+        t.go("21Ash\r1F2\r", "破译成功", "大厅 5 → 3 查看", absent=("按 8 查看",))
+        t.go("\x1b", "密码破译")
+        t.go("53", "5-3", "个人档案", "◆ 初次破译")
+        t.go("\x1b", "0  返回大厅", "排行榜")
+        t.go("0", "更多玩法", "密码破译")
+        t.resize(100, 36)
+        t.expect("更多玩法")
+        click_label(t, "更多玩法", "三关试炼", "存档续玩")
+        click_label(t, "存档续玩", "暂无存档")
+        click_label(t, "Esc  返回", "0  返回大厅", "限时连胜")
+        click_label(t, "F10 设置", "声音与动效")
+        click_label(t, "F10 返回", "0  返回大厅", "限时连胜")
+        t.go("\r", "4-5", "暂无存档")
+        t.go("\x1b", "0  返回大厅", "限时连胜")
+        click_label(t, "返回大厅", "榜单与回放", "经典猜数")
+        t.go("\r", "0  返回大厅", "存档续玩")
+        t.go("0", "经典猜数")
+    print("PASS 主菜单与三组子菜单独立编号、点击、数字直达和逐级返回")
+
+
+def test_duel_lobby(directory):
+    with game(directory, 100, 36) as t:
+        t.go("31", "双人对战", "P1  玩家1", "P2  玩家2", "VS", "P1 改名", "P2 改名", "开始对战")
+        first, second = locate(t, "P1 改名"), locate(t, "P2 改名")
+        assert first[1] == second[1] and first[0] < locate(t, "VS")[0] < second[0]
+        assert not list(directory.glob("*.txt"))
+        click_label(t, "P2 改名", "P2 保存", "玩家1")
+        t.go("Lee2", "Lee2▏", "玩家1", "◆ 1 单场")  # 编辑数字不能切换赛制。
+        click_label(t, "P1 改名", "P1 保存", "P2  Lee2")
+        t.go("小星\x7f月", "小月▏", "Lee2")
+        t.go("\x1b[21~", "声音与动效")
+        t.go("\x1b", "小月▏", "P2  Lee2")
+        t.resize(40, 16)
+        t.expect("小月▏", "P2  Lee2", "开始对战", "返回主菜单")
+        t.go("\t", "P1  小月", "P2 保存")
+        t.go("临时\x1b", "P2  Lee2", "P1  小月", absent=("临时",))
+        t.go("\t" + "星" * 10 + "9X", "星星星9▏", "名称已达到长度上限", absent=("X▏", "�"))
+        t.go("\r", "P1  …星星星星9", "P2  Lee2")
+        t.resize(100, 36)
+        t.expect("P1  " + "星" * 10 + "9", "P2  Lee2", absent=("�",))
+        t.resize(40, 16)
+        t.expect("P1  …星星星星9", "返回主菜单")
+        click_label(t, "返回主菜单", "密码破译")
+        assert not list(directory.glob("*.txt"))
+        t.go("32\tAlex\talex\r\r", "两位玩家的名字需要不同", "P2 保存", absent=("机会 5/5",))
+        click_label(t, "P2 保存", "P2 改名")
+        t.go("\t\tP2", "P2▏", "P1  Alex")
+        click_label(t, "三局两胜", "◆ 2 三局两胜", "P2  P2")
+        click_label(t, "开始对战", "第1局", "P1", "Alex", "机会 5/5")
+        path = directory / "profile.txt"
+        before = path.read_bytes()
+        assert b"name=Alex" in before
+        t.go("/MENU\r", "密码破译", "Alex")
+        t.go("31\tNova\tMoon", "Moon▏", "P1  Nova")
+        click_label(t, "开始对战", "机会 8/8", "Nova")
+        t.go("/MENU\r", "密码破译", "Alex")
+        assert before == path.read_bytes()
+        t.go("pg", "访客模式", "密码破译")
+        files = {p: p.read_bytes() for p in directory.glob("*.txt")}
+        t.go("31\t甲\t乙\r\r", "机会 8/8", "玩家 1")
+        t.go("012\r" * 8, "玩家 2 已准备", "回合已封存", absent=("012",))
+        t.go("\r", "玩家 2", "乙", "等你出招", absent=("回合已封存",))
+        t.go("012\r" * 8, "双人对战结果", "甲", "乙")
+        t.go("\r", "P1  甲", "P2  乙", "开始对战")
+        t.go("\x1b", "密码破译")
+        assert files == {p: p.read_bytes() for p in directory.glob("*.txt")}
+    print("PASS 双人同屏改名、重名校验、输入保留、开局与重赛、档案和访客隔离")
+
+
 def keypad_cells(t):
     keys = {}
     for y, row in enumerate(t.frame(colors=True)):
-        visible = [(x, c, bg) for x, (c, _, bg) in enumerate(row) if c.strip()]
+        visible = [(x, c, bg) for x, (c, _, bg) in enumerate(row) if c and c in "0123456789ABCDEF"]
         if "".join(c for _, c, _ in visible[:8]) in ("01234567", "89ABCDEF"):
             keys.update((c, (x, y, bg)) for x, c, bg in visible[:8])
     assert len(keys) == 16, t.text()
@@ -672,7 +821,7 @@ def test_daylight_play(directory):
         t.go("2\r", "破译成功", "正确答案  1F2", "✧")
         check_paper(t, "破译成功", "再来一局")
         t.go("\x1b", "榜单与回放")
-        t.go("41\rBob\r2", "第1局", "P1")
+        t.go("31\t\tBob\r2\r", "第1局", "P1")
         t.go("F80\r", "玩家 2 已准备", absent=("F80", "搭档", "▐"))
         check_paper(t, "玩家 2 已准备")
         click_label(t, "切到黑夜", "切到白天", "玩家 2 已准备")
@@ -704,7 +853,7 @@ def test_keypad_clues(directory):
         assert len({key[2] for key in keypad_cells(t).values()}) == 1
         t.go("/MENU\r", "榜单与回放")
         # 经典 HEX 会独立播种。000 不能全对，但可能恰好有一位正确。
-        t.go("9000\r", "位置和值均正确", "机会 7/8")
+        t.go("42000\r", "位置和值均正确", "机会 7/8")
         frame = t.text()
         assert ("0 位" in frame and "再想一想" in frame) or ("1 位" in frame and "找到线索" in frame)
         assert len({key[2] for key in keypad_cells(t).values()}) == 1, "经典 HEX 不公开逐位信息"
@@ -731,7 +880,10 @@ def test_command_palette(directory):
         click_label(t, "HINT", "> /HINT", "机会 8/8")
         click_label(t, "执行", "已知 1", "机会 7/8")
         t.go("F2", "1      F      2")
-        click_label(t, "记录  指令", "本局记录", "已用机会 1/8")
+        # 同一行的工具按钮之间允许透出背景像素，定位最下方的“记录”。
+        x, y = locate(t, "记录", last=True)
+        t.click(x + 1, y + 1)
+        t.expect("本局记录", "已用机会 1/8")
         t.go("\x1b", "已知 1", "提交")
         t.go("\r", "破译成功", "正确答案  1F2")  # 清空指令不清除首位，退出记录页后回车仍能提交。
         t.go("\x1b", "榜单与回放")
@@ -765,7 +917,8 @@ if __name__ == "__main__":
         test_replay_controls(Path(tmp))
     for check_case in (test_challenges, test_profiles, test_arena_feedback, test_classic_feedback,
                        test_companion_and_fireworks, test_startup, test_modern_hall, test_keypad_clues,
-                       test_command_palette, test_day_night, test_daylight_play):
+                       test_command_palette, test_day_night, test_daylight_play, test_scenery,
+                       test_nested_menus, test_duel_lobby):
         with tempfile.TemporaryDirectory() as tmp:
             check_case(Path(tmp))
     for w, h, motion in [(40, 16, False), (88, 27, True)]:

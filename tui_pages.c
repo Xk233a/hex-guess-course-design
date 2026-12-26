@@ -24,19 +24,16 @@ static void difficulty_option(TcRect r, int hard)
 {
     int state = tc_target(r, hard ? A_HARD : A_EASY);
     int bg = state ? TC_INDIGO : TC_PANEL;
-    int art = r.h >= 9 ? r.h - 5 : 0;
-    int y = r.y + art + 1;
+    int tall = r.h >= 12;
+    int art = r.h - (tall ? 5 : 3);
+    int y = r.y + art + tall;
     tc_fill(r, ' ', bg, bg);
-    if (art) { art_peaks((TcRect){ r.x, r.y, r.w, art }, hard, state); }
+    art_landscape((TcRect){ r.x, r.y, r.w, art }, hard);
     tc_center((TcRect){ r.x, y, r.w, 1 }, state ? TC_WHITE : TC_SOFT, bg,
               hard ? "2  困难" : "1  简单");
-    if (r.w >= 24) {
-        tc_center((TcRect){ r.x, y + 2, r.w, 1 }, state ? TC_BRIGHT : TC_SOFT, bg,
-                  hard ? "5 次机会  ·  无提示" : "8 次机会  ·  2 次提示");
-    } else {
-        tc_center((TcRect){ r.x, y + 1, r.w, 1 }, TC_PAPER, bg, hard ? "5 次机会" : "8 次机会");
-        tc_center((TcRect){ r.x, y + 2, r.w, 1 }, TC_SOFT, bg, hard ? "无提示" : "2 次提示");
-    }
+    tc_center((TcRect){ r.x, y + 1 + tall, r.w, 1 }, state ? TC_BRIGHT : TC_SOFT, bg,
+              r.w >= 24 ? (hard ? "5 次机会  ·  无提示" : "8 次机会  ·  2 次提示") :
+                          (hard ? "5 次机会  无提示" : "8 次机会  2 次提示"));
     if (state) {
         tc_pixel(r.x + 1, y, 0x203a, TC_CYAN, bg);
         ui_surface((TcRect){ r.x, r.y + r.h - 1, r.w, 1 }, state == 3 ? TC_WHITE : TC_FOCUS);
@@ -48,10 +45,9 @@ static void difficulty_page(const TuiApp *a, Layout l)
     TcRect b = l.body;
     int gap = b.w >= 62 ? 3 : 1;
     int w = (b.w - gap) / 2;
-    int offset = b.h >= 15 ? 3 : 2;
-    int h = b.h - offset - 2;
-    const char *id = a->mode == MODE_DUEL ? "04" : a->mode == MODE_ROUTE ? "03" : "02";
-    ui_title(l, id, "选择难度", tui_mode_name(a->mode));
+    int offset = b.h >= 21 ? 3 : 2;
+    int h = b.h - offset - (b.h >= 15 ? 2 : 1);
+    ui_menu_title(l, ui_mode_action(a->mode), "选择难度", tui_mode_name(a->mode));
     difficulty_option((TcRect){ b.x, b.y + offset, w, h }, 0);
     difficulty_option((TcRect){ b.x + w + gap, b.y + offset, b.w - w - gap, h }, 1);
     ui_back(l);
@@ -65,8 +61,7 @@ static void name_page(const TuiApp *a, Layout l)
     int h = row.y - y - 1;
     int inset = h >= 8;
     int field = y + 3 + inset;
-    const char *prompt = (a->name_stage == NAME_PROFILE || a->name_stage == NAME_SLOT) ? "创建玩家档案" :
-                         a->name_stage == NAME_PLAYER1 ? "玩家 1 · 登记" : "玩家 2 · 登记";
+    const char *prompt = "创建玩家档案";
     const int ids[] = { A_ADVANCE, A_BACK };
     const char *const labels[] = { "确认名称", "取消" };
     int written;
@@ -81,8 +76,7 @@ static void name_page(const TuiApp *a, Layout l)
         tc_pixel(b.x + 4 + written, field, 0x258f, TC_CYAN, TC_INDIGO);
     }
     tc_text(b.x + 2, y + h - 2, b.w - 4, TC_MUTED, TC_PANEL,
-            a->name_stage == NAME_PLAYER1 ? "与档案同名才累计个人成绩" :
-            a->name_stage == NAME_PLAYER2 ? "两位玩家请使用不同的名字" : "支持中文 · 最多 31 字节");
+            "支持中文 · 最多 31 字节");
     ui_buttons(row, ids, labels, 2, 0);
 }
 
@@ -121,7 +115,7 @@ static void route_page(const TuiApp *a, Layout l)
     int waiting = a->route_stage == ROUTE_READY;
     const int ids[] = { A_ADVANCE, A_MENU };
     const char *const labels[] = { waiting ? "开始第 1 关" : "回到大厅", "取消" };
-    ui_title(l, "03", waiting ? "三关试炼" : passed ? "三关全部通过" : "本次试炼结束", "CHALLENGE");
+    ui_menu_title(l, A_PLAY_ROUTE, waiting ? "三关试炼" : passed ? "三关全部通过" : "本次试炼结束", "CHALLENGE");
     route_nodes(a, (TcRect){ x, y, width, graph_h });
     snprintf(line, sizeof(line), "%s    复活币 ×%d", difficulty_name(a->difficulty), a->route.revives);
     tc_center((TcRect){ x, sy, width, 1 }, TC_LILAC, TC_BLACK, line);
@@ -157,42 +151,111 @@ static void duel_card(const TuiApp *a, TcRect r, int index, const char *status, 
     }
 }
 
+/* Keep the input caret visible even when a 31-byte name is wider than one
+   half of the minimum terminal. Skip complete UTF-8 characters only. */
+static const char *visible_name(const char *s, int width)
+{
+    while (*s && tc_text_width(s) > width) {
+        do { ++s; } while (((unsigned char)*s & 0xc0) == 0x80);
+    }
+    return s;
+}
+
+static void player_card(const TuiApp *a, TcRect r, int side)
+{
+    int state = tc_target(r, side ? A_EDIT_P2 : A_EDIT_P1);
+    int edit = a->duel_edit == side + 1;
+    int color = side ? TC_DANGER : TC_MINT;
+    int base = side ? TC_P2 : TC_P1;
+    int inset = r.h >= 13 ? (r.h - 9) / 2 : r.h >= 8;
+    int first = r.y + inset, last = r.y + r.h - inset - 1;
+    const char *name = edit && a->name[0] ? a->name : a->duel_name[side];
+    int y, w = r.w - 6;
+    char line[NAME_LEN + 16];
+    for (y = 0; y < r.h; y++) {
+        int edge = ui_min(y, r.h - 1 - y);
+        int corner = r.h < 8 ? 0 : ui_max(0, 2 - edge);
+        int bg = base + 7 * y / (r.h - 1);
+        tc_line(r.x + corner, r.y + y, r.w - 2 * corner, ' ', bg, bg);
+    }
+    if (edit) {
+        int length;
+        ui_surface((TcRect){ r.x + 1, first, r.w - 2, 1 }, TC_RAISED);
+        tc_text(r.x + 2, first, 2, color, TC_KEEP_BG, side ? "P2" : "P1");
+        length = tc_text(r.x + 5 + !a->name[0], first, w - 2, a->name[0] ? TC_WHITE : TC_MUTED,
+                         TC_KEEP_BG, visible_name(name, w - 2));
+        tc_pixel(r.x + 5 + (a->name[0] ? length : 0), first, 0x258f, color, TC_KEEP_BG);
+    } else {
+        if (tc_text_width(name) > w) {
+            snprintf(line, sizeof(line), "P%d  …%s", side + 1, visible_name(name, w - 1));
+        } else { snprintf(line, sizeof(line), "P%d  %s", side + 1, name); }
+        tc_center((TcRect){ r.x + 1, first, r.w - 2, 1 }, color, TC_KEEP_BG, line);
+    }
+    art_mascot((TcRect){ r.x, first + 1, r.w, last - first - 1 }, side);
+    w = ui_min(r.w - 2, 16);
+    snprintf(line, sizeof(line), "P%d %s", side + 1, edit ? "保存" : "改名");
+    ui_tag(r.x + (r.w - w) / 2, last, w, line, state || edit ? TC_BLACK : TC_PAPER,
+           state || edit ? color : TC_RAISED);
+}
+
 static void duel_setup(const TuiApp *a, Layout l)
 {
-    int handoff = a->view == V_HANDOFF;
-    int first = handoff ? duel_first(&a->match) : 0;
     TcRect b = l.body;
-    int width = b.w, x = b.x;
-    int span = (width - 3) / 2;
+    int tall = b.h >= 21, space = b.h >= 16;
+    int head = tall ? 5 : space ? 4 : b.h >= 13 ? 3 : 2;
+    int pad = b.w >= 72 ? 3 : 1, gap = b.w >= 56 ? 6 : 4;
+    int span = (b.w - pad * 2 - gap) / 2;
+    int top = b.y + head + space;
+    int actions = b.y + b.h - (tall ? 4 : 1);
+    int rules = actions - (space && !tall ? 1 : 2);
+    int height = rules - top - space;
+    int gamepad = head >= 4 && b.w >= 72;
+    int tx = b.x + (gamepad ? 18 : pad + 1);
+    int box = ui_min(40, b.w - 2);
+    int left = b.x + (b.w - box) / 2;
+    const int ids[] = { A_DUEL_START, A_MENU };
+    const char *const labels[] = { "开始对战", "返回主菜单" };
+    if (b.x > 1 && b.w + 2 < l.width) {
+        tc_fill((TcRect){ b.x + 1, b.y + 1, b.w, b.h }, ' ', TC_SHADOW, TC_SHADOW);
+    }
+    tc_fill(b, ' ', TC_SHEET, TC_SHEET);
+    art_banner((TcRect){ b.x, b.y, b.w, head }, gamepad);
+    tc_text(tx, b.y + (head >= 4), 8, TC_BANNER_INK, TC_KEEP_BG, "双人对战");
+    tc_printf(tx, b.y + head - 1 - (head >= 4), 20, TC_BANNER_INK, TC_KEEP_BG,
+              "%s · 每人 %d 次", difficulty_short_name(a->difficulty), difficulty_max_attempts(a->difficulty));
+    player_card(a, (TcRect){ b.x + pad, top, span, height }, 0);
+    player_card(a, (TcRect){ b.x + b.w - pad - span, top, span, height }, 1);
+    tc_center((TcRect){ b.x + pad + span, top, b.w - 2 * (pad + span), height }, TC_LILAC, TC_SHEET, "VS");
+    ui_button((TcRect){ left, rules, box / 2 - 1, 1 }, A_SINGLE, a->duel_series ? "◇ 1 单场" : "◆ 1 单场",
+              a->duel_series ? BUTTON_QUIET : BUTTON_PRIMARY);
+    ui_button((TcRect){ left + box / 2, rules, box - box / 2, 1 }, A_SERIES,
+              a->duel_series ? "◆ 2 三局两胜" : "◇ 2 三局两胜", a->duel_series ? BUTTON_PRIMARY : BUTTON_QUIET);
+    ui_buttons((TcRect){ left, actions, box, tall ? 3 : 1 }, ids, labels, 2, 0);
+}
+
+static void duel_handoff(const TuiApp *a, Layout l)
+{
+    int first = duel_first(&a->match);
+    TcRect b = l.body;
+    int span = (b.w - 3) / 2;
     int y = b.y + 2, h = b.h >= 18 ? 9 : b.h >= 15 ? 7 : 4;
-    int ty = y + h + 1;
+    int ty = y + h + 1, i;
     char line[128];
-    int i;
-    ui_title(l, "04", handoff ? "交接操作权" : "选择赛制", handoff ? "PRIVATE HANDOFF" : "LOCAL DUEL");
+    const int ids[] = { A_ADVANCE, A_BACK };
+    const char *const labels[] = { first ? "玩家 1 已准备" : "玩家 2 已准备", "取消" };
+    ui_menu_title(l, A_PLAY_DUEL, "交接操作权", "PRIVATE HANDOFF");
     for (i = 0; i < 2; i++) {
-        const char *status = handoff ? (i == first ? "回合已封存" : "请接手") : (i ? "后手" : "先手");
-        TcRect r = { x + i * (span + 3), y, i ? width - span - 3 : span, h };
-        duel_card(a, r, i, status, handoff ? i != first : !i);
+        TcRect r = { b.x + i * (span + 3), y, i ? b.w - span - 3 : span, h };
+        duel_card(a, r, i, i == first ? "回合已封存" : "请接手", i != first);
     }
-    if (handoff) {
-        const int ids[] = { A_ADVANCE, A_BACK };
-        const char *const labels[] = { first ? "玩家 1 已准备" : "玩家 2 已准备", "取消" };
-        snprintf(line, sizeof(line), "玩家 %d 回合已完成  ·  请交给玩家 %d", first + 1, 2 - first);
-        tc_center((TcRect){ x, ty, width, 1 }, TC_LILAC, TC_BLACK, line);
-        if (a->match.target == 2) {
-            snprintf(line, sizeof(line), "第 %d 局  ·  %d : %d  ·  局末揭晓答案",
-                     a->match.completed + 1, a->match.wins[0], a->match.wins[1]);
-        } else { snprintf(line, sizeof(line), "两人完成后一起揭晓答案。"); }
-        tc_center((TcRect){ x, ty + 1, width, 1 }, TC_SOFT, TC_BLACK, line);
-        ui_buttons(ui_actions(l), ids, labels, 2, 0);
-    } else {
-        const int ids[] = { A_SINGLE, A_SERIES, A_BACK };
-        const char *const labels[] = { "1 单场", "2 三局两胜", "取消" };
-        snprintf(line, sizeof(line), "%s  ·  每人 %d 次机会", difficulty_name(a->difficulty), difficulty_max_attempts(a->difficulty));
-        tc_center((TcRect){ x, ty, width, 1 }, TC_LILAC, TC_BLACK, line);
-        tc_center((TcRect){ x, ty + 1, width, 1 }, TC_SOFT, TC_BLACK, "三局两胜每局换先手，平局加赛。");
-        ui_buttons(ui_actions(l), ids, labels, 3, a->focus == A_SERIES ? 1 : 0);
-    }
+    snprintf(line, sizeof(line), "玩家 %d 回合已完成  ·  请交给玩家 %d", first + 1, 2 - first);
+    tc_center((TcRect){ b.x, ty, b.w, 1 }, TC_LILAC, TC_BLACK, line);
+    if (a->match.target == 2) {
+        snprintf(line, sizeof(line), "第 %d 局  ·  %d : %d  ·  局末揭晓答案",
+                 a->match.completed + 1, a->match.wins[0], a->match.wins[1]);
+    } else { snprintf(line, sizeof(line), "两人完成后一起揭晓答案。"); }
+    tc_center((TcRect){ b.x, ty + 1, b.w, 1 }, TC_SOFT, TC_BLACK, line);
+    ui_buttons(ui_actions(l), ids, labels, 2, 0);
 }
 
 static void duel_result_card(const TuiApp *a, TcRect rect, int index)
@@ -229,8 +292,8 @@ static void duel_results(const TuiApp *a, Layout l)
     char title[132];
     if (m->target == 2) {
         snprintf(title, sizeof(title), "第 %d 局   P1  %d : %d  P2", m->completed, m->wins[0], m->wins[1]);
-        ui_title(l, "04", title, "FIRST TO TWO");
-    } else { ui_title(l, "04", "双人对战结果", "MATCH RESULT"); }
+        ui_menu_title(l, A_PLAY_DUEL, title, "FIRST TO TWO");
+    } else { ui_menu_title(l, A_PLAY_DUEL, "双人对战结果", "MATCH RESULT"); }
     if (m->last_winner) {
         snprintf(title, sizeof(title), "✦ %s  %s", m->target == 2 && done ? "系列赛冠军" : "本局胜者",
                  a->duel_name[m->last_winner - 1]);
@@ -263,7 +326,7 @@ static void leaderboard(const TuiApp *a, Layout l)
     int groups = a->scores.groups[BOARD_LEGACY].count ? BOARD_COUNT : BOARD_LEGACY;
     int i;
     char text[80];
-    ui_title(l, "05", "分类榜  TOP 5", "LOCAL RECORDS");
+    ui_menu_title(l, A_LEADERS, "分类榜  TOP 5", "LOCAL RECORDS");
     ui_button((TcRect){ x, y, 5, 1 }, A_PREV_BOARD, "←", BUTTON_PLAIN);
     snprintf(text, sizeof(text), "%d/%d  %s", a->board_id + 1, groups, board_title(a->board_id));
     ui_tag(x + 5, y, width - 20, text, TC_LILAC, TC_INDIGO);
@@ -317,7 +380,7 @@ static void archive_page(const TuiApp *a, Layout l)
     int step = width < 66 ? 2 : 1;
     int capacity = archive_capacity(width, b.h);
     int i, y = b.y + 2;
-    ui_title(l, "R", "对局回放", "最近 20 个回合  /  只读");
+    ui_menu_title(l, A_ARCHIVE, "对局回放", "最近 20 个回合  /  只读");
     if (!a->replay_count) {
         int cy = b.y + b.h / 2;
         art_lock((TcRect){ x, cy - (b.h >= 16 ? 4 : 1), width, b.h >= 16 ? 5 : 1 }, 0, TC_EDGE, TC_BLACK);
@@ -365,7 +428,7 @@ static void playback_page(const TuiApp *a, Layout l)
     int i, first;
     char line[128], label[64], mask[4] = "___";
     replay_label(r, label, sizeof(label));
-    ui_title(l, "R", "逐步回放", r->stamp);
+    ui_menu_title(l, A_ARCHIVE, "逐步回放", r->stamp);
     tc_text(x, y + 1, width - 19, TC_WHITE, TC_BLACK, r->name);
     tc_text(x + width - 18, y + 1, 18, TC_LILAC, TC_BLACK, label);
     for (i = 0; i <= index; i++) {
@@ -419,7 +482,7 @@ static void profile_page(const TuiApp *a, Layout l)
     int wide = b.w >= 80 && b.h >= 17;
     int cap = wide ? 6 : ui_max(1, b.h - 7);
     int i, x, w, first;
-    ui_title(l, "08", "个人档案", "PLAYER PROFILE");
+    ui_menu_title(l, A_PROFILE, "个人档案", "PLAYER PROFILE");
     if (wide) {
         int left = ui_min(54, b.w * 46 / 100);
         ui_panel((TcRect){ b.x, y + 2, left, b.h - 4 }, " 玩家统计 ", TC_CYAN);
@@ -472,14 +535,18 @@ static const HelpLine controls[] = {
     {"F4", "消耗一次机会获取提示。"},
     {"F5", "重开本局，每日和限时除外。"},
     {"F6", "单局和三关保存后返回大厅。"},
-    {"大厅", "D 每日  T 限时  L 教学"},
+    {"大厅", "1 猜数  2 破译  3 对战  0 退出"},
+    {"分组", "4 玩法  5 榜单  6 帮助"},
+    {"编号", "每组从 1 开始，如 4 再按 1 闯关。"},
+    {"返回", "子菜单按 0 或 Esc 返回大厅。"},
+    {"直达", "D 每日  T 限时  L 教学"},
     {"", "C 续玩  P 玩家  R 回放"},
     {"指令", "按 / 后点击或键入，回车执行。"},
     {"", "HINT HELP TABLE STATUS"},
     {"", "RESTART MENU SAVE END"},
     {"音画", "F7 动效、F8 音乐、F9 音效。"},
     {"设置", "F10 设置，T 换主题，F 切换闪烁。"},
-    {"昼夜", "大厅或设置按 M，或点顶部按钮。"}
+    {"昼夜", "菜单或设置按 M，或点顶部按钮。"}
 };
 
 static const HelpLine rules[] = {
@@ -495,7 +562,8 @@ static const HelpLine rules[] = {
     {"无效", "空输入和格式错误都不扣机会。"},
     {"经典", "经典 HEX 只反馈完全匹配数。"},
     {"闯关", "全程 1 枚复活币，累计三关分数。"},
-    {"对战", "可选单场、三局两胜。"},
+    {"对战", "点击卡片或按 Tab 切换改名。"},
+    {"赛制", "1 单场，2 三局两胜，回车开局。"},
     {"换手", "每局互换先手，平局加赛。"},
     {"交接", "双方完成才记录本局。"},
     {"档案", "同名记个人成绩，整场胜出获成就。"},
@@ -541,7 +609,7 @@ static void help_page(const TuiApp *a, Layout l)
     const HelpLine *lines;
     int count = get_help(a->help_tab, &lines);
     int i;
-    ui_title(l, "07", "玩法说明", "FIELD GUIDE");
+    ui_menu_title(l, A_HELP, "玩法说明", "FIELD GUIDE");
     for (i = 0; i < 3; i++) {
         int w = (width - 2) / 3;
         ui_button((TcRect){ x + i * (w + 1), y + 2, w, 1 }, A_TAB + i, tabs[i], a->help_tab == i ? BUTTON_PRIMARY : BUTTON_PLAIN);
@@ -571,7 +639,7 @@ static void hex_page(const TuiApp *a, Layout l)
     char bits[5];
     for (i = 0; i < 4; i++) { bits[i] = (char)('0' + ((n >> (3 - i)) & 1)); }
     bits[4] = '\0';
-    ui_title(l, "06", "十六进制对照", "HEX  /  DEC  /  BIN");
+    ui_menu_title(l, A_TABLE, "十六进制对照", "HEX  /  DEC  /  BIN");
     for (i = 0; i < 16; i++) {
         char label[12];
         snprintf(label, sizeof(label), "%c", HEX_POOL[i]);
@@ -615,7 +683,7 @@ static void status_page(const TuiApp *a, Layout l)
     int i;
     for (i = 0; i < 3; i++) { pattern[i] = s->hint_revealed[i] ? s->secret[i] : '?'; }
     pattern[3] = '\0';
-    ui_title(l, "03", "本局记录", difficulty_name(a->difficulty));
+    ui_title(l, "F3", "本局记录", difficulty_name(a->difficulty));
     tc_printf(b.x, b.y + 1, b.w, TC_LILAC, TC_BLACK, "已用机会 %d/%d  ·  提示 %d/%d",
               s->attempts_used, s->max_attempts, s->hints_used, s->max_hints);
     tc_printf(b.x, b.y + 2, b.w, TC_SOFT, TC_BLACK, "已知 %s  ·  重复 %d  ·  用时 %d 秒", pattern, s->duplicate_count,
@@ -725,10 +793,11 @@ static void confirm_page(const TuiApp *a, Layout l)
 static Layout page_layout(const TuiApp *a, Layout l)
 {
     switch (a->view) {
-        case V_DIFFICULTY: return ui_fit(l, 86, 21);
+        case V_DIFFICULTY: return ui_fit(l, ui_min(116, l.body.h * 5), ui_min(31, l.body.w / 5 + 8));
         case V_NAME: return ui_fit(l, 58, 16);
         case V_ROUTE: return ui_fit(l, 78, 17);
-        case V_DUEL_INTRO: case V_HANDOFF: return ui_fit(l, 84, 19);
+        case V_DUEL_INTRO: return ui_fit(l, 100, 30);
+        case V_HANDOFF: return ui_fit(l, 84, 19);
         case V_DUEL_END: return ui_fit(l, 86, 16);
         case V_LEADERS: return ui_fit(l, 88, 19);
         case V_ARCHIVE: {
@@ -774,7 +843,8 @@ void ui_pages(const TuiApp *a, Layout l)
         case V_DIFFICULTY: difficulty_page(a, l); break;
         case V_NAME: name_page(a, l); break;
         case V_ROUTE: route_page(a, l); break;
-        case V_DUEL_INTRO: case V_HANDOFF: duel_setup(a, l); break;
+        case V_DUEL_INTRO: duel_setup(a, l); break;
+        case V_HANDOFF: duel_handoff(a, l); break;
         case V_DUEL_END: duel_results(a, l); break;
         case V_LEADERS: leaderboard(a, l); break;
         case V_ARCHIVE: archive_page(a, l); break;

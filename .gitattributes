@@ -1,0 +1,2 @@
+# Keep the submitted source byte-for-byte identical on Windows checkouts.
+/base.c text eol=lf

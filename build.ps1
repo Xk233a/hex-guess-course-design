@@ -51,7 +51,7 @@ if ((Test-Path build/music_room.wav) -and (Test-Path build/music_game.wav)) {
 & windres @resourceFlags -i audio.rc -o build/audio.o
 if ($LASTEXITCODE -ne 0) { throw "Audio resource compilation failed." }
 $objects = @("build/base.o", "build/audio.o")
-foreach ($name in @("extension", "arcade", "timed_input", "records", "storage", "classic_bridge", "tui_terminal", "tui_art", "tui_views", "tui_arena", "tui_challenges", "tui_pages", "tui_app", "tui_sound")) {
+foreach ($name in @("extension", "arcade", "timed_input", "records", "storage", "classic_bridge", "tui_terminal", "tui_art", "tui_scenery", "tui_views", "tui_arena", "tui_challenges", "tui_pages", "tui_app", "tui_sound")) {
     $object = "build/$name.o"
     & gcc @flags -c "$name.c" -o $object
     if ($LASTEXITCODE -ne 0) { throw "$name.c compilation failed." }
