@@ -147,8 +147,8 @@ def test_replays():
         assert "暂无回放" in out and not list(pathlib.Path(d).iterdir())
         run(29450, ["2", "1", " 测|试 ", "AB", "AAA", "STATUS", "HINT", "125", "125", "1f2", "0"], d)
         row, = records(d)
-        assert row[0] == "R1" and row[2:7] == ["0", "1", "0", "测试", "1F2"] and row[8] == "4"
-        assert [step.split(":")[1] for step in row[9:]] == ["H", "125", "125", "1F2"]
+        assert row[0] == "R2" and row[2:7] == ["0", "1", "0", "测试", "1F2"] and row[8] == "4"
+        assert [step.split(":")[1] for step in row[9:]] == ["H1", "125", "125", "1F2"]
         times = [int(step.split(":")[0]) for step in row[9:]]
         assert times == sorted(times) and 0 <= times[0] <= times[-1] <= int(row[7])
         before = {p: (p.read_bytes(), p.stat().st_mtime_ns) for p in pathlib.Path(d).glob("*.txt")}
@@ -167,7 +167,7 @@ def test_replays():
         run(130, ["2", "1", "Tester", wrong, "RESTART", "HINT", b, "2", "1",
                   wrong_guesses(c, 1)[0], "MENU", "0"], d)
         row, = records(d)
-        assert row[6] == b and row[8] == "2" and row[9].endswith(":H")
+        assert row[6] == b and row[8] == "2" and row[9].endswith(":H1")
         assert profile_fields(d)["games"] == "1"
         assert_ok("重开丢弃旧步骤，中止不记录回放")
 
@@ -179,7 +179,7 @@ def test_replays():
         rows = records(d)
         assert [r[2:5] for r in rows] == [["1", str(i), "1"] for i in (3, 2, 1, 1)]
         assert [r[6] for r in rows] == [e, c, b, a]
-        assert rows[-1][8] == "5" and all(not op.endswith(":H") for op in rows[-1][9:])
+        assert rows[-1][8] == "5" and all(":H" not in op for op in rows[-1][9:])
         assert f"回放结束  答案 {a}  得分 0" in out and "第 5/5 步" in out
         assert records(d, "leaderboard.txt")[0][:2] == ["420", "8"]
         assert_ok("困难闯关保存失败和复活两次回合，计入总机会")
@@ -209,6 +209,9 @@ def test_replays():
             ("R1", "R2"), ("2024", "2023"), ("23:59", "24:00"), ("|1F2|", "|111|"),
             ("|0|1|0|", "|0|1|1|"), ("|0|1|0|", "|7|1|0|"), ("|0|1|0|", "|1|4|0|"),
             ("|0|1|0|", "|2|2|0|"), ("Valid", ""), ("Valid", "x" * 32), ("Valid", "A\x1bB"))]
+        invalid += [prefix.replace("R1", "R2") + steps for steps in (
+            "2|0:H0|1:1F2", "2|0:H4|1:1F2", "2|0:H12|1:1F2", "3|0:H1|1:H1|2:1F2")]
+        invalid += [prefix + "2|0:H1|1:1F2"]  # R1 的提示不带位置编号。
         invalid += ["x" * 255 + good, good + "\x00"]
         body = "\n".join(invalid).replace("Valid", "Invalid").encode("utf-8")
         body += b"\r\n" + good.replace("Valid", "Invalid").encode("utf-8").replace(b"Invalid", b"\xffInvalid")
@@ -219,6 +222,19 @@ def test_replays():
         run(123, ["2", "1", "Fresh", next(secrets_for(123)), "0"], d)
         assert [row[5] for row in records(d)] == ["Fresh", "Valid"]
         assert_ok("回放过滤损坏行、非法日期、超限操作、时间倒退和未完局")
+
+    with tempfile.TemporaryDirectory() as d:
+        path = pathlib.Path(d, "replays.txt")
+        old = "R1|2026-12-14 12:00|0|1|0|Old|1F2|3|3|1:125|2:H|3:1F2"
+        path.write_text(old + "\n", encoding="utf-8")
+        out = run(29450, ["2", "1", "New", "1FA", "HINT", "HINT", "1F2", "0"], d)
+        assert "第 3 位密码是 '2'" in out and "三位均已知" in out
+        new, converted = records(d)
+        assert new[8] == "3" and new[10].endswith(":H3")
+        assert converted[10] == "2:H1" and converted[0] == "R2"
+        out = run(0, ["R", "2", "", "", "B", "1", "", "", "B", "0", "0"], d)
+        assert "第 1 位是 1" in out and "第 3 位是 2" in out
+        assert_ok("跳过已猜对位置、三位已知不扣机会、旧回放转存后仍显示原提示")
 
 
 def duel_lines(seed, winners, owner="Alice", hard=False):
@@ -319,16 +335,22 @@ def test_arcade():
         path = pathlib.Path(d, "save-solo.txt")
         assert profile_fields(d)["games"] == "0"
         original = path.read_bytes()
-        for bad in (original[:20], original.replace(b"|Ana|", b"|Bob|"), original + b"extra"):
+        header, progress = original.splitlines()
+        assert header.startswith(b"S1|") and progress.startswith(b"R2|")
+        invalid = [original[:20], original.replace(b"|Ana|", b"|Bob|"), original + b"extra"]
+        for version, draft in ((b"S1", b"1_2"), (b"S2", b"1_"), (b"S2", b"G_2"),
+                               (b"S2", b"1_2_"), (b"S3", b"1_2")):
+            invalid.append(version + header[2:] + draft + b"\n" + progress + b"\n")
+        for bad in invalid:
             path.write_bytes(bad)
             assert "存档损坏" in run(0, ["C", "0"], d)
             assert path.read_bytes() == bad
-        assert_ok("拒绝残缺、串档和多余内容，保留原文件")
+        assert_ok("拒绝残缺、串档、非法草稿和多余内容，保留原文件")
         path.write_bytes(original)
         run(1, ["C", "2", "1F2", "0"], d)
         assert not path.exists()
         assert records(d, "leaderboard.txt")[0][:2] == ["102", "4"]
-        assert [x.split(":")[1] for x in records(d)[0][9:]] == ["125", "H", "125", "1F2"]
+        assert [x.split(":")[1] for x in records(d)[0][9:]] == ["125", "H2", "125", "1F2"]
         assert_ok("跨进程续玩还原重复猜测与提示扣分，只结算一次")
 
     with tempfile.TemporaryDirectory() as d:

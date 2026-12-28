@@ -87,6 +87,7 @@ int ui_button(TcRect r, int id, const char *label, enum ButtonStyle style)
     if (style == BUTTON_EXACT) { bg = TC_JADE; fg = TC_MINT; }
     if (style == BUTTON_PARTIAL) { bg = TC_INDIGO; fg = TC_LILAC; }
     if (style == BUTTON_EXCLUDED) { bg = TC_COAL; fg = TC_MUTED; }
+    if (style == BUTTON_WARNING) { bg = TC_WINE; fg = TC_DANGER; }
     if (state == 1) { bg = TC_FOCUS; fg = TC_BLACK; }
     if (state == 2) { bg = TC_INDIGO; fg = TC_WHITE; }
     if (state == 3) { bg = TC_BRIGHT; fg = TC_BLACK; }
@@ -209,16 +210,19 @@ static void footer(const TuiApp *a, Layout l)
                    !*a->profile_loaded && l.width >= 84 ? "Tab 改名    1 / 2 选择赛制    Enter 开始    首次开局以 P1 名字建档" :
                    "Tab 改名    1 / 2 选择赛制    Enter 开始    Esc 返回";
             break;
-        case V_ARENA:
+        case V_ARENA: case V_CLASSIC:
             keys = a->command_open ? "选择或键入   Enter 执行   Esc 取消" :
                    a->mode == MODE_LESSON ? "跟随示例   F4 提示   Esc 离开" :
                    a->mode == MODE_SPRINT ? "Enter 提交   /END 结算   Esc 结束" :
+                   a->recalled_row >= 0 ? "Ctrl+Z 恢复草稿   Enter 提交" :
+                   a->mode == MODE_DECIMAL ? "↑ ↓ 回填   Enter 提交   Esc 返回" :
+                   l.body.h < 21 ? "← → 选位   ↑ ↓ 回填   Enter 提交" :
+                   a->view == V_CLASSIC ? "Enter 提交   Backspace 退格" :
                    tui_can_save(a) ? "Enter 提交   F6 存档   Esc 返回" : "Enter 提交   / 指令   Esc 返回";
             break;
         case V_PLAYERS: keys = "1–4 选择   G 访客   Esc 返回"; break;
         case V_RESUME: keys = "1 单局   2 三关   Esc 返回"; break;
         case V_DAILY: case V_SPRINT: keys = "Enter 开始   Esc 返回"; break;
-        case V_CLASSIC: keys = "Enter 提交   Backspace 退格"; break;
         case V_NAME: keys = "回车确认   Backspace 退格"; break;
         case V_SETTINGS: keys = "M 昼夜  T 主题  F 闪烁  Esc 返回"; break;
         case V_LEADERS: keys = "← → 切换分组   R 回放   Esc 返回"; break;
@@ -226,8 +230,8 @@ static void footer(const TuiApp *a, Layout l)
         case V_PLAYBACK: keys = "← → 单步   空格 播放/暂停   Esc 列表"; break;
         case V_DUEL_END: case V_ROUND: case V_SPRINT_END: keys = "Enter 确认   R 回放   Esc 大厅"; break;
         case V_PROFILE: keys = "P 切换玩家   滚轮翻页   Esc 返回"; break;
-        case V_HELP: case V_STATUS:
-            keys = "滚轮 / PgUp / PgDn 翻页   Esc 返回"; break;
+        case V_HELP: keys = "滚轮 / PgUp / PgDn 翻页   Esc 返回"; break;
+        case V_STATUS: keys = "↑ ↓ 选记录   Enter 回填   Esc 返回"; break;
         case V_TABLE: keys = "0–F 选择字符   Enter 确认   Esc 返回"; break;
         default: keys = "Enter 确认   Esc 返回"; break;
     }

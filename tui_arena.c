@@ -26,7 +26,8 @@ static void resource_bar(const TuiApp *a, TcRect r, int classic)
     int step = r.w >= 68 ? 3 : r.w >= 49 ? 2 : 1;
 
     if (!max_attempts) {
-        tc_printf(x, y, r.w, TC_PAPER, TC_BLACK, "已猜 %d 次", attempts);
+        tc_printf(x, y, 13, TC_PAPER, TC_BLACK, "已猜 %d 次", attempts);
+        ui_decimal_range(a, (TcRect){ x + 13, y, r.w - 22, 1 }, TC_BLACK);
         tc_text(x + r.w - 8, y, 8, TC_MUTED, TC_BLACK, "无限机会");
         return;
     }
@@ -54,40 +55,43 @@ static void resource_bar(const TuiApp *a, TcRect r, int classic)
 
 static void slots(const TuiApp *a, TcRect r, int classic)
 {
-    int n = a->mode == MODE_DECIMAL ? 1 : 3;
+    int n = tui_input_slots(a);
     int gap = r.w >= 38 ? 2 : 1;
     int w = ui_min(19, (r.w - gap * (n - 1)) / n);
     int x = r.x + (r.w - w * n - gap * (n - 1)) / 2;
     uint64_t age = a->impact_at ? a->now - a->impact_at : 10000;
     int motion = !a->reduced && a->settings.flash;
-    int previous = !classic && a->feedback_on && !a->input_length && !a->command_open;
+    int previous = tui_show_previous(a);
+    char known[4] = "___";
     int i;
+    if (!classic) { game_known_positions(&a->game, a->game.attempts_used, known); }
     for (i = 0; i < n; i++) {
         char mark = 0, digit = ' ';
-        int lit = i < a->input_length;
-        int editing = i == a->input_length && !a->reached_end && !a->command_open;
-        int known = !classic && a->game.hint_revealed[i];
+        int lit = a->draft.cells[i] != '_';
+        int editing = i == a->draft.cursor && !a->reached_end && !a->command_open;
         int fg, bg, line;
         TcRect tile = { x + i * (w + gap), r.y, w, r.h };
         int bottom = tile.y + tile.h - 1;
-        if (lit) { digit = a->input[i]; }
-        if (previous) {
+        int target = a->reached_end ? 0 : tc_target(tile, A_CELL + i);
+        if (lit) { digit = a->draft.cells[i]; }
+        if (previous && !classic) {
             digit = a->feedback.guess[i];
             if (!motion || age >= (uint64_t)(125 + i * 54)) { mark = a->feedback.marks[i]; }
-            editing = 0;
-        } else if (classic && !a->input_length && a->classic.used > 0 && a->classic.entry[0]) {
+        } else if (previous) {
             digit = a->classic.entry[i];
-            editing = 0;
         }
         fg = mark ? mark_color(mark) : digit != ' ' ? TC_WHITE : editing ? TC_CYAN : TC_MUTED;
-        bg = mark == '+' ? TC_JADE : mark == 'o' || editing ? TC_INDIGO : TC_RAISED;
-        line = editing ? TC_CYAN : lit ? TC_FLARE : TC_EDGE;
-        if (known && a->hint_position == i && age < 600 && motion) { line = TC_LILAC; bg = TC_INDIGO; }
+        bg = target == 3 ? TC_FOCUS + 5 : mark == '+' ? TC_JADE : mark == 'o' || editing || target ? TC_INDIGO : TC_RAISED;
+        line = editing || target ? TC_CYAN : lit ? TC_FLARE : TC_EDGE;
+        if (target == 3) { fg = TC_BLACK; }
+        if (known[i] != '_' && a->hint_position == i && age < 600 && motion) { line = TC_LILAC; bg = TC_INDIGO; }
         tc_fill(tile, ' ', bg, bg);
-        if (known) {
+        if (known[i] != '_') {
             char text[12];
-            snprintf(text, sizeof(text), "已知 %c", a->game.secret[i]);
-            tc_center((TcRect){ tile.x, tile.y, w, 1 }, TC_LILAC, bg, text);
+            snprintf(text, sizeof(text), "已知 %c", known[i]);
+            tc_center((TcRect){ tile.x, tile.y, w, 1 }, target == 3 ? TC_BLACK : TC_LILAC, bg, text);
+        } else if (n > 1) {
+            tc_pixel(tile.x + w / 2, tile.y, (unsigned)('1' + i), editing ? TC_BRIGHT : TC_MUTED, bg);
         }
         art_digit((TcRect){ tile.x + 1, tile.y + 1, tile.w - 2, tile.h - 2 }, digit, fg, bg);
         if (mark) {
@@ -101,17 +105,26 @@ static void slots(const TuiApp *a, TcRect r, int classic)
                 tc_pixel(tile.x + start, bottom, 0x2501, TC_BRIGHT, bg);
             }
         }
+        if ((editing || target) && (mark || w >= 6)) {
+            tc_pixel(tile.x, bottom, 0x2514, line, bg);
+            tc_pixel(tile.x + w - 1, bottom, 0x2518, line, bg);
+        }
     }
 }
 
-/* Only clues already exposed to this player may tint a key. In particular the
-   two classic games have no per-character feedback, even after submission. */
+/* Only public clues tint a key. Decimal mode can narrow the interval but
+   classic HEX never reports which positions matched. */
 static enum ButtonStyle key_style(const TuiApp *a, int n)
 {
     enum ButtonStyle style = BUTTON_KEY;
     const GameState *g = &a->game;
     int i, j;
-    if (a->view == V_CLASSIC) { return style; }
+    if (a->view == V_CLASSIC) {
+        if (a->mode != MODE_DECIMAL) { return style; }
+        if (n < a->classic.low || n > a->classic.high) { return BUTTON_EXCLUDED; }
+        if (a->classic.low == a->classic.high) { return BUTTON_EXACT; }
+        return style;
+    }
     if (g->excluded[n]) { return BUTTON_EXCLUDED; }
     for (j = 0; j < 3; ++j) {
         if (g->hint_revealed[j] && g->secret[j] == HEX_POOL[n]) { return BUTTON_EXACT; }
@@ -173,28 +186,35 @@ void ui_history_head(TcRect r, int bg, int classic)
     if (!classic && r.w >= 26) { tc_text(r.x + r.w - 9, r.y, 9, TC_MUTED, bg, "正确/错位"); }
 }
 
-void ui_history(const TuiApp *a, TcRect r, int offset, int classic)
+int ui_history(const TuiApp *a, TcRect r, int offset, int classic)
 {
-    int count = classic ? a->classic.count : a->game.history_count;
+    int count = tui_history_count(a);
+    int hovered = -1;
     int y = r.y;
     int i, j;
-    if (r.h < 1 || r.w < 16) { return; }
+    if (r.h < 1 || r.w < 12) { return -1; }
     if (!count) {
         tc_center(r, TC_MUTED, TC_PANEL, "暂无猜测记录");
-        return;
+        return -1;
     }
     for (i = offset; i < count && y < r.y + r.h; i++, y++) {
-        int bg = i == count - 1 ? TC_RAISED : i % 2 ? TC_COAL : TC_PANEL;
+        int target = a->reached_end || (a->command_open && a->view != V_STATUS) ? 0 :
+                     tc_target((TcRect){ r.x, y, r.w, 1 }, A_GUESS_ROW + i);
+        int selected = a->recalled_row == i;
+        int bg = target == 3 ? TC_FOCUS + 5 : target || selected ? TC_INDIGO :
+                 i == count - 1 ? TC_RAISED : i % 2 ? TC_COAL : TC_PANEL;
+        int ink = target == 3 ? TC_BLACK : target || selected ? TC_WHITE : TC_SOFT;
         tc_line(r.x, y, r.w, ' ', TC_BLACK, bg);
+        if (target > 1 || (target && hovered == -1)) { hovered = i; }
         if (r.w < (classic ? 19 : 18)) {
             if (classic) {
                 int info = a->classic.log_info[i];
-                const char *hint = a->mode == MODE_DECIMAL ? (info < 0 ? "偏大" : "偏小") :
+                const char *hint = info == 3 ? "猜中" : a->mode == MODE_DECIMAL ? (info < 0 ? "偏大" : "偏小") :
                                    info == 2 ? "2 位" : info == 1 ? "1 位" : "0 位";
-                tc_printf(r.x, y, r.w, TC_SOFT, bg, "%02d  %s  %s", a->classic.used - count + i + 1,
+                tc_printf(r.x, y, r.w, ink, bg, r.w < 16 ? "%02d %s %s" : "%02d  %s  %s", a->classic.used - count + i + 1,
                           a->classic.log[i], hint);
             } else {
-                tc_printf(r.x, y, r.w, TC_SOFT, bg, "%02d  %s  %s", a->game.history_attempt_no[i],
+                tc_printf(r.x, y, r.w, ink, bg, r.w < 16 ? "%02d %s %s" : "%02d  %s  %s", a->game.history_attempt_no[i],
                           a->game.history[i], a->game.history_marks[i]);
             }
         } else if (classic) {
@@ -202,26 +222,67 @@ void ui_history(const TuiApp *a, TcRect r, int offset, int classic)
             int info = round->log_info[i];
             int no = round->used - round->count + i + 1;
             int decimal = a->mode == MODE_DECIMAL;
-            tc_printf(r.x, y, r.w, TC_SOFT, bg, "%02d    %s", no, round->log[i]);
+            tc_printf(r.x, y, r.w, ink, bg, "%02d    %s", no, round->log[i]);
             if (decimal) {
-                tc_text(r.x + 11, y, r.w - 11, info == 3 ? TC_MINT : TC_LILAC, bg,
+                tc_text(r.x + 11, y, r.w - 11, target == 3 ? ink : info == 3 ? TC_MINT : TC_LILAC, bg,
                         info == 3 ? "猜中" : info < 0 ? "偏大 ↓" : "偏小 ↑");
             } else {
-                tc_printf(r.x + 11, y, r.w - 11, info == 3 ? TC_MINT : TC_LILAC, bg,
+                tc_printf(r.x + 11, y, r.w - 11, target == 3 ? ink : info == 3 ? TC_MINT : TC_LILAC, bg,
                           "%d 位正确", info);
             }
         } else {
             const GameState *g = &a->game;
-            tc_printf(r.x, y, r.w, TC_SOFT, bg, "%02d   %s", g->history_attempt_no[i], g->history[i]);
+            tc_printf(r.x, y, r.w, ink, bg, "%02d   %s", g->history_attempt_no[i], g->history[i]);
             for (j = 0; j < 3; j++) {
                 char mark = g->history_marks[i][j];
-                tc_pixel(r.x + 11 + j * 2, y, (unsigned char)mark, mark_color(mark), bg);
+                tc_pixel(r.x + 11 + j * 2, y, (unsigned char)mark, target == 3 ? ink : mark_color(mark), bg);
             }
             if (r.w >= 26) {
-                tc_printf(r.x + r.w - 7, y, 7, TC_PAPER, bg, "%d / %d", g->history_exact[i], g->history_partial[i]);
+                tc_printf(r.x + r.w - 7, y, 7, ink, bg, "%d / %d", g->history_exact[i], g->history_partial[i]);
             }
         }
+        if (selected) { tc_pixel(r.x + r.w - 1, y, 0x21a9, target == 3 ? ink : TC_LILAC, bg); }
     }
+    return hovered;
+}
+
+static const char *mark_label(char mark)
+{
+    return mark == '+' ? "正确" : mark == 'o' ? "错位" : "排除";
+}
+
+void ui_history_detail(const TuiApp *a, TcRect r, int background, int index, int classic)
+{
+    char text[96];
+    if (classic) {
+        int info = a->classic.log_info[index];
+        if (a->mode == MODE_DECIMAL) {
+            snprintf(text, sizeof(text), "%s · %s · 点击回填", a->classic.log[index],
+                     info == 3 ? "猜中" : info < 0 ? "大于答案" : "小于答案");
+        } else {
+            snprintf(text, sizeof(text), "%s · %d 位正确 · 点击回填", a->classic.log[index], info);
+        }
+        tc_center(r, TC_LILAC, background, text);
+    } else {
+        const char *guess = a->game.history[index], *marks = a->game.history_marks[index];
+        const char *suffix = r.w >= 38 ? "   · 点击回填" : "";
+        int i, end = r.x + r.w;
+        int start = r.x + ui_max(0, (r.w - 24 - tc_text_width(suffix)) / 2);
+        for (i = 0; i < 3; i++) {
+            if (i) { start += tc_text(start, r.y, end - start, TC_MUTED, background, " · "); }
+            start += tc_printf(start, r.y, end - start, mark_color(marks[i]), background, "%c %s", guess[i], mark_label(marks[i]));
+        }
+        tc_text(start, r.y, end - start, TC_MUTED, background, suffix);
+    }
+}
+
+void ui_decimal_range(const TuiApp *a, TcRect r, int background)
+{
+    char text[48];
+    int low = a->classic.low, high = a->classic.high;
+    if (low == high) { snprintf(text, sizeof(text), "候选只剩 %d", low); }
+    else { snprintf(text, sizeof(text), "候选范围 %d–%d", low, high); }
+    tc_center(r, low == high ? TC_MINT : TC_CYAN, background, text);
 }
 
 void ui_exclusions(const TuiApp *a, TcRect r, int background)
@@ -236,7 +297,14 @@ void ui_exclusions(const TuiApp *a, TcRect r, int background)
     }
 }
 
-static void arena_signal(const TuiApp *a, TcRect r, int background, int classic)
+static int last_hint(const TuiApp *a)
+{
+    char known[4];
+    return a->game.hints_left && a->game.attempts_used == a->game.max_attempts - 1 &&
+           game_known_positions(&a->game, a->game.attempts_used, known) < 3;
+}
+
+static void arena_signal(const TuiApp *a, TcRect r, int background, int classic, int hovered)
 {
     if (a->command_open) {
         char text[32];
@@ -246,6 +314,8 @@ static void arena_signal(const TuiApp *a, TcRect r, int background, int classic)
         tc_center(r, TC_BRIGHT, TC_INDIGO, text);
     } else if (a->mode == MODE_LESSON) {
         tc_center(r, TC_BRIGHT, background, lesson_instruction(a->game.attempts_used));
+    } else if (hovered >= 0) {
+        ui_history_detail(a, r, background, hovered, classic);
     } else if (a->feedback_on && !a->reduced && a->settings.flash && a->impact_at && a->now - a->impact_at < 120) {
         tc_center(r, TC_CYAN, background, "正在比对…");
     } else if (a->signal[0]) {
@@ -260,11 +330,11 @@ static void arena_tools(const TuiApp *a, Layout l, int classic)
 {
     TcRect b = l.body;
     int expert[] = { A_HINT, A_TABLE, A_STATUS, A_COMMANDS, A_RESTART, A_SAVE, A_BACK };
-    const int basics[] = { A_HELP, A_TABLE, A_SETTINGS, A_BACK };
+    const int basics[] = { A_HELP, A_TABLE, A_STATUS, A_BACK };
     const char *short_expert[] = { "提示", "对照", "记录", a->command_open ? "取消" : "指令", "重开", "存档", "返回" };
     const char *long_expert[] = { "F4 提示", "F2 对照", "F3 记录", a->command_open ? "/ 取消" : "/ 指令",
                                   "F5 重开", "F6 存档", "Esc 返回" };
-    const char *const basic[] = { "F1 帮助", "F2 对照", "F10 设置", "返回" };
+    const char *const basic[] = { "F1 帮助", "F2 对照", "F3 记录", "返回" };
     TcRect row = { b.x, b.y + b.h - 1, b.w, 1 };
     int count = tui_can_save(a) ? 7 : 6;
     if (count == 6) {
@@ -283,51 +353,72 @@ static void arena_tools(const TuiApp *a, Layout l, int classic)
         }
     }
     if (classic) { ui_buttons(row, basics, basic, 4, -1); }
-    else { ui_buttons(row, expert, b.w < 60 ? short_expert : long_expert, count, -1); }
+    else {
+        if (last_hint(a)) {
+            short_expert[0] = "提示!";
+            long_expert[0] = "F4 提示!";
+        }
+        ui_buttons(row, expert, b.w < 60 ? short_expert : long_expert, count, -1);
+    }
 }
 
 static void companion(const TuiApp *a, TcRect r, int classic)
 {
     enum CharacterMood mood = HEROINE_IDLE;
     const char *tag = "等你出招";
+    const char *note = "选好字符，再提交。";
     int left = classic ? (a->mode == MODE_DECIMAL ? 8 : 8 - a->classic.used) :
                a->game.max_attempts - a->game.attempts_used;
     int pressure = left <= 2 || (a->mode == MODE_SPRINT && sprint_remaining(&a->sprint, a->now) <= 10);
     int color = TC_LILAC;
+    char text[64], known[4];
+    int fixed = classic ? 0 : game_known_positions(&a->game, a->game.attempts_used, known);
+    int has_note = r.h >= 10 && r.w >= 24;
+    int height = r.h - 1 - has_note;
+    int side = r.w >= 36 && height >= 6 && r.h <= 12;
+    int figure = side ? ui_min(30, ui_min(r.h * 2, r.w - 17)) : r.w;
     switch (a->reaction) {
-        case REACT_WIN: mood = HEROINE_WIN; tag = "漂亮！"; color = TC_MINT; break;
-        case REACT_HINT: case REACT_CLUE:
-            mood = HEROINE_GREET; tag = "找到线索"; color = TC_CYAN; break;
-        case REACT_INVALID: case REACT_REPEAT:
-            mood = HEROINE_WORRY; tag = a->reaction == REACT_REPEAT ? "猜过了哦" : "检查一下"; color = TC_DANGER; break;
-        case REACT_LOSS: case REACT_MISS:
-            mood = HEROINE_MISS; tag = a->reaction == REACT_LOSS ? "再来一局" : "再想一想"; color = TC_DANGER; break;
+        case REACT_WIN: mood = HEROINE_WIN; tag = "漂亮！"; note = "这次猜得漂亮。"; color = TC_MINT; break;
+        case REACT_HINT:
+            mood = HEROINE_GREET; tag = "找到线索"; note = "试着先填已知的位。"; color = TC_CYAN; break;
+        case REACT_CLUE:
+            mood = HEROINE_GREET; tag = "找到线索"; note = classic ? "可以换一位试试。" :
+                   fixed ? "先留住正确的位。" : "把错位的字符换个位置。"; color = TC_CYAN; break;
+        case REACT_INVALID:
+            mood = HEROINE_WORRY; tag = "检查一下"; note = "还有机会，慢慢改。"; color = TC_DANGER; break;
+        case REACT_REPEAT:
+            mood = HEROINE_WORRY; tag = "猜过了哦"; note = "翻一下旧记录吧。"; color = TC_DANGER; break;
+        case REACT_LOSS:
+            mood = HEROINE_MISS; tag = "再来一局"; note = "下一个密码等着呢。"; color = TC_DANGER; break;
+        case REACT_MISS:
+            mood = HEROINE_MISS; tag = "再想一想"; note = classic ? "再缩小一点范围。" :
+                   "从候选里换几个吧。"; color = TC_DANGER; break;
         case REACT_IDLE: break;
     }
-    if (pressure && (a->reaction == REACT_IDLE ||
-        (a->input_length && (a->reaction == REACT_CLUE || a->reaction == REACT_MISS)))) {
+    if (pressure && a->reaction == REACT_IDLE) {
         mood = HEROINE_WORRY;
         tag = "稳住节奏";
-        color = TC_LILAC;
+        note = "先看线索再提交。";
     }
-    int label_width = 8;
-    int figure = ui_min(r.w - label_width - 3, r.h * 2);
-    int x = r.x + (r.w - figure - label_width - 1) / 2;
-    int label_x = x + figure + 1;
-    int cy = r.y + r.h / 2;
+    if (fixed == 3 && a->reaction != REACT_WIN && a->reaction != REACT_LOSS) {
+        note = "三位都齐了，提交吧。";
+    }
     tc_fill(r, ' ', TC_COAL, TC_COAL);
-    if (figure < (r.h - 1) * 2 || (r.h >= 13 && r.w < r.h * 2 + 13)) {
-        int height = ui_min(r.h - 1, r.w / 2);
-        int y = r.y + (r.h - height - 1) / 2;
-        char label[48];
-        snprintf(label, sizeof(label), "搭档 · %s", tag);
-        art_companion((TcRect){ r.x, y, r.w, height }, TC_COAL, mood);
-        tc_center((TcRect){ r.x, y + height, r.w, 1 }, color, TC_COAL, label);
-        return;
+    if (side) {
+        int x = r.x + figure + 1, w = r.w - figure - 2, y = r.y + r.h / 2 - 1;
+        art_companion((TcRect){ r.x + 1, r.y, figure, r.h }, TC_COAL, mood);
+        tc_text(x, y - 1, w, TC_MUTED, TC_COAL, "◆ 搭档");
+        tc_text(x, y, w, color, TC_COAL, tag);
+        if (tc_text_width(note) <= w) { tc_text(x, y + 2, w, TC_SOFT, TC_COAL, note); }
+        else if (!classic && fixed) {
+            tc_printf(x, y + 2, w, TC_SOFT, TC_COAL, "已知 %s", known);
+        }
+    } else {
+        snprintf(text, sizeof(text), "%s%s", r.w >= 20 ? "搭档 · " : "搭档 ", tag);
+        art_companion((TcRect){ r.x, r.y, r.w, height }, TC_COAL, mood);
+        tc_center((TcRect){ r.x, r.y + height, r.w, 1 }, color, TC_COAL, text);
+        if (has_note) { tc_center((TcRect){ r.x, r.y + height + 1, r.w, 1 }, TC_SOFT, TC_COAL, note); }
     }
-    art_companion((TcRect){ x, r.y, figure, r.h }, TC_COAL, mood);
-    tc_center((TcRect){ label_x, cy - 1, label_width, 1 }, TC_MUTED, TC_COAL, "搭档");
-    tc_center((TcRect){ label_x, cy, label_width, 1 }, color, TC_COAL, tag);
 }
 
 static void legend(const TuiApp *a, TcRect row, int classic)
@@ -344,9 +435,11 @@ static void legend(const TuiApp *a, TcRect row, int classic)
     }
 }
 
-static void play_panel(const TuiApp *a, TcRect pit, int classic, int wide)
+static void play_panel(const TuiApp *a, TcRect pit, int classic, int wide, int hovered)
 {
-    const int actions[] = { A_ERASE, A_CLEAR, A_SUBMIT };
+    int recalled = a->recalled_row >= 0 && !a->command_open && !a->reached_end;
+    int decimal = classic && a->mode == MODE_DECIMAL;
+    int actions[] = { A_ERASE, recalled ? A_RESTORE_DRAFT : A_CLEAR, A_SUBMIT };
     const char *labels[] = { "退格", "清空", a->command_open ? "执行" : "提交" };
     int h = pit.h;
     int pad = wide ? 2 : pit.w >= 28 ? 1 : 0;
@@ -356,7 +449,7 @@ static void play_panel(const TuiApp *a, TcRect pit, int classic, int wide)
     int key_h = h >= (wide ? 20 : 16) && w >= 31 ? 6 : h >= (wide ? 13 : 9) ? 3 : 2;
     int action_h = h >= (wide ? 22 : 17) ? 3 : 1;
     int foot = h >= 16;
-    int explain = wide && h >= 18;
+    int explain = !decimal && wide && h >= 18;
     int action_y = pit.y + h - foot - action_h;
     int slot_y = pit.y + top;
     int gap = action_y - slot_y - slot_h - wide - key_h - explain;
@@ -365,60 +458,113 @@ static void play_panel(const TuiApp *a, TcRect pit, int classic, int wide)
     tc_fill(pit, ' ', TC_COAL, TC_COAL);
     if (wide) {
         int y = pit.y + (top - 1) / 2;
-        int previous = !a->input_length && (classic ? a->classic.used > 0 : a->feedback_on);
-        tc_text(x, y, 10, TC_PAPER, TC_COAL, a->command_open ? "输入指令" : previous ? "上次猜测" : "当前猜测");
+        int previous = tui_show_previous(a);
+        tc_text(x, y, 10, TC_PAPER, TC_COAL, a->command_open ? "输入指令" :
+                recalled ? "历史回填" : previous ? "上次猜测" : "当前猜测");
         if (!a->command_open) {
             tc_text(x + w - 9, y, 9, TC_MUTED, TC_COAL, a->mode == MODE_DECIMAL ? "      0–9" : "0–9 / A–F");
-            arena_signal(a, (TcRect){ x, signal_y, w, 1 }, TC_COAL, classic);
+            arena_signal(a, (TcRect){ x, signal_y, w, 1 }, TC_COAL, classic, hovered);
         } else {
             tc_center((TcRect){ x, signal_y, w, 1 }, TC_SOFT, TC_COAL, "选择指令或直接输入");
         }
     }
-    if (a->command_open) { arena_signal(a, (TcRect){ x, slot_y, w, slot_h }, TC_COAL, classic); }
+    if (a->command_open) { arena_signal(a, (TcRect){ x, slot_y, w, slot_h }, TC_COAL, classic, -1); }
     else { slots(a, (TcRect){ x, slot_y, w, slot_h }, classic); }
     keypad(a, (TcRect){ x, key_y, w, key_h });
     if (explain) { legend(a, (TcRect){ x, key_y + key_h + gap / 6, w, 1 }, classic); }
     if (w >= 36) { labels[2] = a->command_open ? "执行 ↵" : "提交 ↵"; }
+    if (recalled) { labels[1] = "恢复草稿"; }
     ui_buttons((TcRect){ x, action_y, w, action_h }, actions, labels, 3, 2);
+    if (foot && !a->command_open) {
+        const char *tip = recalled ? "Ctrl+Z 恢复回填前的草稿" : decimal ? "按 ↑ 或点记录回填" :
+                          w >= 32 ? "← → 选位    ↑ ↓ 回填    Del 清空" : "← → 选位   ↑ ↓ 回填";
+        tc_center((TcRect){ x, pit.y + h - 1, w, 1 }, TC_MUTED, TC_COAL, tip);
+    }
 }
 
-static void history_panel(const TuiApp *a, TcRect r, int classic)
+typedef struct { TcRect play, history; Layout layout; int wide; } ArenaLayout;
+typedef struct { int pad, head, table, gap, capacity; } HistoryLayout;
+
+static ArenaLayout arena_layout(Layout l)
 {
-    int count = classic ? a->classic.count : a->game.history_count;
-    int gap = r.h >= 12;
-    int pad = r.w >= 32 ? 2 : r.w >= 20 ? 1 : 0;
-    int head = r.h >= 19 ? 2 : r.h >= 10 ? 1 : 0;
-    int table = r.h >= 13 && r.w >= 25;
-    int rows = r.h - head - table - gap;
-    int cap = ui_min(HISTORY_MAX, ui_max(1, ui_min(rows - 8, rows / 3)));
-    int h = head + table + cap;
-    int x = r.x + pad, w = r.w - 2 * pad;
-    int top = r.y + head;
+    ArenaLayout a;
+    a.wide = l.body.w >= 70 && l.body.h >= 16;
+    a.layout = ui_fit(l, 124, a.wide ? 35 : 30);
+    TcRect b = a.layout.body;
+    int top = b.y + 2;
+    int height = b.y + b.h - 1 - top;
+    int gap = a.wide ? 2 : 1;
+    int right = ui_max(16, b.w * 2 / 5);
+    int left = b.w - right - gap;
+    a.play = (TcRect){ b.x, top, left, height };
+    a.history = (TcRect){ b.x + left + gap, top, right, height };
+    return a;
+}
+
+static HistoryLayout history_layout(TcRect r)
+{
+    HistoryLayout h;
+    h.gap = r.h >= 12;
+    h.pad = r.w >= 32 ? 2 : r.w >= 20 ? 1 : 0;
+    h.head = r.h >= 9;
+    h.table = r.h >= 17 && r.w >= 25;
+    /* The smallest expression is 12 pixels high, followed by one label. */
+    int companion_min = r.h >= 13 && r.w >= 20 ? 9 : 7;
+    h.capacity = ui_min(HISTORY_MAX, ui_max(1, r.h - h.head - h.table - h.gap - companion_min));
+    return h;
+}
+
+int ui_arena_max_scroll(const TuiApp *a, Layout l)
+{
+    int count = tui_history_count(a);
+    return ui_max(0, count - history_layout(arena_layout(l).history).capacity);
+}
+
+static int history_panel(const TuiApp *a, TcRect r, int classic)
+{
+    HistoryLayout d = history_layout(r);
+    int count = tui_history_count(a);
+    int cap = d.capacity;
+    int limit = ui_max(0, count - cap);
+    int offset = ui_max(0, limit - a->scroll);
+    int rows = cap;
+    int h = d.head + d.table + rows;
+    int x = r.x + d.pad, w = r.w - 2 * d.pad;
+    int top = r.y + d.head;
+    int hovered;
     tc_fill((TcRect){ r.x, r.y, r.w, h }, ' ', TC_PANEL, TC_PANEL);
-    if (head) {
-        tc_text(x, top - 1, w, TC_PAPER, TC_PANEL, classic ? "猜测记录" : "猜测历史");
-        if (count && w >= 21) {
+    if (d.head) {
+        const char *title = classic ? "猜测记录" : "猜测历史";
+        ui_button((TcRect){ x, top - 1, 9, 1 }, A_HISTORY_OPEN, title, BUTTON_PLAIN);
+        if (!limit && count && w >= 20) {
             tc_printf(x + w - 8, top - 1, 8, TC_MUTED, TC_PANEL, "共 %d 条", count);
         }
     }
-    if (table) { ui_history_head((TcRect){ x, top, w, 1 }, TC_PANEL, classic); }
-    ui_history(a, (TcRect){ x, top + table, w, cap }, ui_max(0, count - cap), classic);
-    companion(a, (TcRect){ r.x, r.y + h + gap, r.w, r.h - h - gap }, classic);
+    if (limit) {
+        int y = r.y;
+        ui_button((TcRect){ x + w - 4, y, 2, 1 }, A_SCROLL_UP, "↑",
+                  offset > 0 ? BUTTON_PLAIN : BUTTON_DISABLED);
+        ui_button((TcRect){ x + w - 2, y, 2, 1 }, A_SCROLL_DOWN, "↓",
+                  offset < limit ? BUTTON_PLAIN : BUTTON_DISABLED);
+        if (!d.head) { w -= 4; }
+        else if (w >= 24) { tc_printf(x + 11, y, w - 16, TC_MUTED, TC_PANEL, "%d–%d/%d", offset + 1, offset + rows, count); }
+    }
+    if (d.table) { ui_history_head((TcRect){ x, top, w, 1 }, TC_PANEL, classic); }
+    hovered = ui_history(a, (TcRect){ x, top + d.table, w, rows }, offset, classic);
+    companion(a, (TcRect){ r.x, r.y + h + d.gap, r.w, r.h - h - d.gap }, classic);
+    return hovered;
 }
 
 void ui_arena(const TuiApp *a, Layout l)
 {
     int classic = a->view == V_CLASSIC;
     int decimal = a->mode == MODE_DECIMAL;
-    int wide = l.body.w >= 70 && l.body.h >= 16;
-    l = ui_fit(l, 124, wide ? 35 : 30);
+    ArenaLayout a_layout = arena_layout(l);
+    int wide = a_layout.wide;
+    l = a_layout.layout;
     TcRect b = l.body;
     int end = b.y + b.h - 1;
-    int top = b.y + (wide ? 3 : 2);
-    int ph = end - top - wide;
-    int gap = wide ? 2 : 1;
-    int right = ui_max(16, b.w * 2 / 5);
-    int left = b.w - right - gap;
+    int warn = !classic && last_hint(a);
     char meta[128];
 
     if (classic) {
@@ -458,9 +604,16 @@ void ui_arena(const TuiApp *a, Layout l)
     }
     resource_bar(a, (TcRect){ b.x, b.y + 1, b.w, 1 }, classic);
 
-    play_panel(a, (TcRect){ b.x, top, left, ph }, classic, wide);
-    history_panel(a, (TcRect){ b.x + left + gap, top, right, ph }, classic);
-    if (!wide && !a->command_open) { arena_signal(a, (TcRect){ b.x, end + 1, b.w, 1 }, TC_BLACK, classic); }
+    int hovered = history_panel(a, a_layout.history, classic);
+    play_panel(a, a_layout.play, classic, wide, hovered);
+    if (warn) {
+        /* Keep the panels and the feedback line usable on the last attempt. */
+        ui_tag(b.x, b.y - 1, b.w, "! 提示将消耗最后一次机会并结束本局", TC_DANGER, TC_WINE);
+    }
+    if (!wide && !a->command_open) {
+        TcRect row = { b.x, end + 1, b.w, 1 };
+        arena_signal(a, row, TC_BLACK, classic, hovered);
+    }
     arena_tools(a, l, classic);
 }
 

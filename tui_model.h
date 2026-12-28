@@ -35,8 +35,10 @@ enum Action {
     A_THEME_BLUE, A_THEME_MINT, A_THEME_MONO, A_TOGGLE_LIGHT, A_NIGHT, A_DAY,
     A_MORE, A_STATS, A_GUIDE, A_EDIT_P1, A_EDIT_P2, A_DUEL_START,
     A_PLAY_DECIMAL, A_PLAY_SOLO, A_PLAY_DUEL, A_PLAY_ROUTE, A_PLAY_HEX, A_LEADERS, A_PROFILE, A_EXIT_NOW,
+    A_RESTORE_DRAFT, A_HISTORY_OPEN,
     A_SLOT = 80,
-    A_DIGIT = 100, A_TAB = 300, A_TABLE_DIGIT = 400, A_RECORD = 500, A_PICK_COMMAND = 600
+    A_DIGIT = 100, A_TAB = 300, A_TABLE_DIGIT = 400, A_RECORD = 500, A_PICK_COMMAND = 600,
+    A_CELL = 620, A_GUESS_ROW = 630
 };
 
 enum Command { CMD_HINT, CMD_HELP, CMD_TABLE, CMD_SAVE, CMD_STATUS, CMD_RESTART, CMD_MENU, CMD_END, CMD_COUNT };
@@ -52,11 +54,17 @@ typedef struct {
 
 typedef struct {
     int used, exact, won, score, ready, cancelled, previous, pending;
+    int low, high;
     char entry[4], secret[4];
     char log[HISTORY_MAX][4];
     int log_info[HISTORY_MAX];
     int count;
 } ClassicRound;
+
+typedef struct {
+    char cells[4]; /* One ASCII character per position, '_' for an empty cell. */
+    int cursor;
+} GuessDraft;
 
 typedef struct {
     Profile *profile;
@@ -80,8 +88,10 @@ typedef struct {
     GuessFeedback feedback;
     ArenaReaction reaction;
     int feedback_on, hint_position, reached_end;
-    int input_length, command_open, command_length;
-    char input[4], command[20], signal[128];
+    GuessDraft draft, before_recall;
+    int recalled_row; /* -1 until a history row is copied into the editor. */
+    int command_open, command_length;
+    char command[20], signal[128];
     int signal_color;
     RoundResult result;
     int new_achievements, board_saved, new_record;
@@ -116,5 +126,9 @@ const char *tui_player(const TuiApp *app);
 const char *tui_name_default(const TuiApp *app);
 View tui_base_view(const TuiApp *app);
 int tui_can_save(const TuiApp *app);
+int tui_input_slots(const TuiApp *app);
+int tui_draft_started(const TuiApp *app);
+int tui_history_count(const TuiApp *app);
+int tui_show_previous(const TuiApp *app);
 
 #endif

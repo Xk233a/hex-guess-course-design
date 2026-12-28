@@ -12,7 +12,7 @@ typedef struct {
 typedef struct { int group, item; } MenuPath;
 
 enum ButtonStyle { BUTTON_PLAIN, BUTTON_PRIMARY, BUTTON_QUIET, BUTTON_KEY,
-                   BUTTON_EXACT, BUTTON_PARTIAL, BUTTON_EXCLUDED, BUTTON_DISABLED };
+                   BUTTON_EXACT, BUTTON_PARTIAL, BUTTON_EXCLUDED, BUTTON_DISABLED, BUTTON_WARNING };
 
 int ui_min(int a, int b);
 int ui_max(int a, int b);
@@ -33,8 +33,11 @@ TcRect ui_actions(Layout l);
 void ui_back(Layout l);
 void ui_scroll(TcRect row, int offset, int total, int capacity);
 void ui_arena(const TuiApp *a, Layout l);
+int ui_arena_max_scroll(const TuiApp *a, Layout l);
 void ui_history_head(TcRect row, int bg, int classic);
-void ui_history(const TuiApp *a, TcRect rect, int offset, int classic);
+int ui_history(const TuiApp *a, TcRect rect, int offset, int classic);
+void ui_history_detail(const TuiApp *a, TcRect row, int background, int index, int classic);
+void ui_decimal_range(const TuiApp *a, TcRect row, int background);
 void ui_exclusions(const TuiApp *a, TcRect rect, int background);
 void ui_result(const TuiApp *a, Layout l);
 void ui_challenges(const TuiApp *a, Layout l);

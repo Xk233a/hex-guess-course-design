@@ -143,6 +143,9 @@ void format_mode_label(char out[MODE_LEN], const char *base, Difficulty difficul
 void generate_secret(char out[4]);
 void game_state_init(GameState *state, Difficulty difficulty);
 GuessFeedback game_submit_guess(GameState *state, const char *raw);
+/* Knowledge at a particular turn, using only feedback already shown. */
+int game_known_positions(const GameState *state, int steps, char known[4]);
+int game_record_hint(GameState *state, int position);
 int reveal_next_hint(GameState *state, int *position, char *character);
 RoundResult calculate_round_result(const GameState *state, int won, int abandoned, int seconds);
 const char *rank_for_score(int score);

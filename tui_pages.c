@@ -431,10 +431,7 @@ static void playback_page(const TuiApp *a, Layout l)
     ui_menu_title(l, A_ARCHIVE, "逐步回放", r->stamp);
     tc_text(x, y + 1, width - 19, TC_WHITE, TC_BLACK, r->name);
     tc_text(x + width - 18, y + 1, 18, TC_LILAC, TC_BLACK, label);
-    for (i = 0; i <= index; i++) {
-        int pos = r->game.steps[i].hint_position;
-        if (pos) { mask[pos - 1] = r->game.secret[pos - 1]; }
-    }
+    game_known_positions(&r->game, index + 1, mask);
     tc_printf(x, y + 2, width, TC_CYAN, TC_BLACK, "第 %d/%d 步   已知 %s   %d 秒",
               index + 1, count, done ? r->game.secret : mask, r->game.steps[index].seconds);
     tc_meter(x, y + 3, width, index + 1, count, TC_CYAN, TC_GLOW1, TC_BLACK);
@@ -527,11 +524,15 @@ typedef struct { const char *label, *detail; } HelpLine;
 static const HelpLine controls[] = {
     {"选择", "鼠标、方向键、Tab 都可导航。"},
     {"提交", "键入字符或点击面板，回车确认。"},
+    {"选位", "点格子或按 ← →，Home / End 跳转。"},
     {"编辑", "Backspace 退格，Delete 清空。"},
+    {"回填", "点猜测记录或按 ↑ ↓，不会提交。"},
+    {"恢复", "Ctrl+Z 恢复回填前的草稿。"},
+    {"翻页", "滚轮或 PgUp / PgDn 查看旧记录。"},
     {"回放", "← → 单步，空格自动播放。"},
     {"F1", "临时打开本页。"},
     {"F2", "打开十六进制表，可填入字符。"},
-    {"F3", "查看本局状态和完整历史。"},
+    {"F3", "查看本局记录，选中后回车回填。"},
     {"F4", "消耗一次机会获取提示。"},
     {"F5", "重开本局，每日和限时除外。"},
     {"F6", "单局和三关保存后返回大厅。"},
@@ -557,7 +558,9 @@ static const HelpLine rules[] = {
     {" - ", "密码中没有这个字符。"},
     {"简单", "8 次机会、2 次提示。"},
     {"困难", "5 次机会、无提示。"},
-    {"提示", "揭示一位，并消耗 1 次机会。"},
+    {"提示", "揭示首个未知位，消耗 1 次机会。"},
+    {"已知", "猜对的位置也保留，三位已知免扣。"},
+    {"最后", "用最后一次机会换提示将结束本局。"},
     {"重复", "消耗 1 次机会，额外扣 3 分。"},
     {"无效", "空输入和格式错误都不扣机会。"},
     {"经典", "经典 HEX 只反馈完全匹配数。"},
@@ -672,28 +675,47 @@ static void hex_page(const TuiApp *a, Layout l)
     ui_back(l);
 }
 
+static int status_padding(const TuiApp *a)
+{
+    return tui_base_view(a) == V_CLASSIC ? 6 : 8;
+}
+
 static void status_page(const TuiApp *a, Layout l)
 {
     const GameState *s = &a->game;
     TcRect b = l.body;
+    int classic = tui_base_view(a) == V_CLASSIC;
     int start = b.y + 4;
-    int cap = ui_max(1, b.h - 8);
+    int cap = ui_max(1, b.h - status_padding(a));
     int offset = a->scroll;
-    char pattern[4];
-    int i;
-    for (i = 0; i < 3; i++) { pattern[i] = s->hint_revealed[i] ? s->secret[i] : '?'; }
-    pattern[3] = '\0';
-    ui_title(l, "F3", "本局记录", difficulty_name(a->difficulty));
-    tc_printf(b.x, b.y + 1, b.w, TC_LILAC, TC_BLACK, "已用机会 %d/%d  ·  提示 %d/%d",
-              s->attempts_used, s->max_attempts, s->hints_used, s->max_hints);
-    tc_printf(b.x, b.y + 2, b.w, TC_SOFT, TC_BLACK, "已知 %s  ·  重复 %d  ·  用时 %d 秒", pattern, s->duplicate_count,
-              ui_max(0, (int)difftime(time(NULL), s->start_time)));
-    ui_history_head((TcRect){ b.x, b.y + 3, b.w, 1 }, TC_BLACK, 0);
-    ui_history(a, (TcRect){ b.x, start, b.w, cap }, offset, 0);
-    tc_text(b.x, b.y + b.h - 4, b.w, TC_MUTED, TC_BLACK, "候选字符 · 点表示已排除");
-    ui_exclusions(a, (TcRect){ b.x, b.y + b.h - 3, b.w, 1 }, TC_BLACK);
-    tc_text(b.x, b.y + b.h - 2, b.w, TC_SOFT, TC_BLACK, "+ 位置正确    o 错位    - 排除");
-    ui_scroll(bottom(l, b.w), offset, s->history_count, cap);
+    TcRect detail = { b.x, b.y + b.h - 2, b.w, 1 };
+    int hovered;
+    ui_title(l, "F3", "本局记录", classic ? tui_mode_name(a->mode) : difficulty_name(a->difficulty));
+    if (classic) {
+        if (a->mode == MODE_DECIMAL) {
+            tc_printf(b.x, b.y + 1, b.w, TC_LILAC, TC_BLACK, "已猜 %d 次  ·  最近 %d 条", a->classic.used, a->classic.count);
+            ui_decimal_range(a, (TcRect){ b.x, b.y + 2, b.w, 1 }, TC_BLACK);
+        } else {
+            tc_printf(b.x, b.y + 1, b.w, TC_LILAC, TC_BLACK, "已用机会 %d/8  ·  经典 HEX", a->classic.used);
+            tc_text(b.x, b.y + 2, b.w, TC_SOFT, TC_BLACK, "仅统计字符和位置都正确的位数");
+        }
+    } else {
+        char pattern[4];
+        int i;
+        game_known_positions(s, s->attempts_used, pattern);
+        for (i = 0; i < 3; i++) { if (pattern[i] == '_') { pattern[i] = '?'; } }
+        tc_printf(b.x, b.y + 1, b.w, TC_LILAC, TC_BLACK, "已用机会 %d/%d  ·  提示 %d/%d",
+                  s->attempts_used, s->max_attempts, s->hints_used, s->max_hints);
+        tc_printf(b.x, b.y + 2, b.w, TC_SOFT, TC_BLACK, "已知 %s  ·  重复 %d  ·  用时 %d 秒", pattern, s->duplicate_count,
+                  ui_max(0, (int)difftime(time(NULL), s->start_time)));
+        tc_text(b.x, b.y + b.h - 4, b.w, TC_MUTED, TC_BLACK, "候选字符 · 点表示已排除");
+        ui_exclusions(a, (TcRect){ b.x, b.y + b.h - 3, b.w, 1 }, TC_BLACK);
+    }
+    ui_history_head((TcRect){ b.x, b.y + 3, b.w, 1 }, TC_BLACK, classic);
+    hovered = ui_history(a, (TcRect){ b.x, start, b.w, cap }, offset, classic);
+    if (hovered >= 0) { ui_history_detail(a, detail, TC_BLACK, hovered, classic); }
+    else { tc_center(detail, TC_SOFT, TC_BLACK, classic ? "选中一条记录，按回车回填" : "+ 位置正确    o 错位    - 排除"); }
+    ui_scroll(bottom(l, b.w), offset, tui_history_count(a), cap);
     ui_back(l);
 }
 
@@ -808,7 +830,7 @@ static Layout page_layout(const TuiApp *a, Layout l)
         case V_PROFILE: return ui_fit(l, 94, l.body.w >= 80 ? 21 : 15);
         case V_HELP: return ui_fit(l, 68, 27);
         case V_TABLE: return ui_fit(l, 78, l.body.w >= 68 ? 18 : 13);
-        case V_STATUS: return ui_fit(l, 54, ui_max(12, a->game.history_count + 8));
+        case V_STATUS: return ui_fit(l, 54, ui_max(12, tui_history_count(a) + status_padding(a)));
         case V_SETTINGS: return ui_fit(l, 68, 20);
         default: return l;
     }
@@ -816,7 +838,9 @@ static Layout page_layout(const TuiApp *a, Layout l)
 
 int ui_max_scroll(const TuiApp *a)
 {
-    TcRect b = page_layout(a, ui_layout()).body;
+    Layout l = ui_layout();
+    if (a->view == V_ARENA || a->view == V_CLASSIC) { return ui_arena_max_scroll(a, l); }
+    TcRect b = page_layout(a, l).body;
     int body_w = b.w, body_h = b.h;
     int count = 0, capacity = 0;
     if (a->view == V_HELP) {
@@ -824,8 +848,8 @@ int ui_max_scroll(const TuiApp *a)
         count = get_help(a->help_tab, &lines);
         capacity = body_h - 5;
     } else if (a->view == V_STATUS) {
-        count = a->game.history_count;
-        capacity = body_h - 8;
+        count = tui_history_count(a);
+        capacity = body_h - status_padding(a);
     } else if (a->view == V_ARCHIVE) {
         count = a->replay_count;
         capacity = archive_capacity(body_w, body_h);

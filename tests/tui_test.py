@@ -842,13 +842,16 @@ def test_keypad_clues(directory):
         keys = keypad_cells(t)
         assert len({keys[d][2] for d in "125F"}) == 4, "正确、错位、排除和未猜应分色"
         assert keys["F"][2] == keys["0"][2], "未猜中的答案字符不能提前高亮"
-        t.go("/HINT\r/HINT\r", "已知 F", "提示 0/2")
+        t.go("/HINT\r", "已知 F", "提示 1/2", "已揭示第 2 位")
         keys = keypad_cells(t)
         assert keys["1"][2] == keys["F"][2] != keys["0"][2]
+        assert len({keys[d][2] for d in "1250"}) == 4, "错位的 2 尚未定位"
+        t.go("/HINT\r", "已知 2", "提示 0/2", "已揭示第 3 位")
         t.resize(40, 16)
         t.expect("已知 F", "搭档", "提交", "F10 设置", absent=("当前猜测",))
         keys = keypad_cells(t)
-        assert len({keys[d][2] for d in "1250"}) == 4
+        assert keys["1"][2] == keys["F"][2] == keys["2"][2], "第二次提示后 2 也应变为已知"
+        assert len({keys[d][2] for d in "150"}) == 3
         t.go("/RESTART\r", "等你出招", "机会 8/8", absent=("已知 F",))
         assert len({key[2] for key in keypad_cells(t).values()}) == 1
         t.go("/MENU\r", "榜单与回放")
@@ -894,6 +897,110 @@ def test_command_palette(directory):
     print("PASS 鼠标选择指令、确认执行、保留输入与限时指令筛选")
 
 
+def test_guess_editor(directory):
+    up, down, end = "\x1b[A", "\x1b[B", "\x1b[F"
+    undo, delete, save, table = "\x1a", "\x1b[3~", "\x1b[17~", "\x1bOQ"
+    with game(directory, 40, 16) as t:
+        t.go("21Ash\r125\r", "01  125  +o-", "1      2      5")
+        x, y = locate(t, "1      2      5")
+        t.click(x + 8, y + 1)  # 选中刚提交的第二格，保留首尾两位。
+        t.go("F", "1      F      5", "Ctrl+Z 恢复草稿", "机会 7/8")
+        t.go(undo, "1      2      5", absent=("Ctrl+Z 恢复草稿",))
+        t.go("ABC\r", "02 ABC ---", "机会 6/8")
+        t.go(delete + "1", "1      ·      ·", "机会 6/8")
+        t.go(up, "A      B      C", "Ctrl+Z 恢复草稿")
+        t.go(up, "1      2      5", "01 125 +o-")
+        t.go(down, "A      B      C", "02 ABC ---")
+        t.go(down, "1      ·      ·", absent=("Ctrl+Z 恢复草稿",))
+        click_label(t, "02 ABC ---", "A      B      C", "Ctrl+Z 恢复草稿")
+        t.go(undo, "1      ·      ·", absent=("Ctrl+Z 恢复草稿",))
+        t.go(end + "2", "1      ·      2")
+        t.go("\r", "请输入完整的 3 位密码", "机会 6/8")
+        t.go(save, "进度已保存", "榜单与回放")
+    path = directory / "save-solo.txt"
+    header = path.read_text(encoding="utf-8").splitlines()[0].split("|")
+    assert header[0] == "S2" and header[-1] == "1_2", header
+    with game(directory, 40, 16) as t:
+        t.go("c1", "已恢复存档", "1      ·      2", "02 ABC ---", "机会 6/8")
+        assert not path.exists(), "读取成功后应移除已恢复的手动存档"
+        t.go(table, "十六进制对照")
+        t.go("F\r", "1      F      2", "机会 6/8", absent=("十六进制对照",))
+        t.go("\r", "破译成功", "正确答案  1F2")
+        t.go("\x1b", "榜单与回放")
+    # 历史只列首次猜测。改动重复猜测时，应保留屏幕上的相邻两位。
+    with game(directory, 40, 16) as t:
+        t.go("21125\rABC\r125\r", "已猜过", "1      2      5", "机会 5/8")
+        x, y = locate(t, "1      2      5")
+        t.click(x + 8, y + 1)
+        t.go("F", "1      F      5", "01 125 +o-", "机会 5/8", absent=("A      F      C",))
+        t.go(undo + save, "进度已保存", "榜单与回放")
+    with game(directory, 40, 16) as t:
+        t.go("c1", "已恢复存档", "1      2      5")
+        t.go("\x1b[CF", "1      F      5", "01 125 +o-", "机会 5/8")
+        t.go(end + "2\r", "破译成功", "正确答案  1F2")
+        t.go("\x1b", "榜单与回放")
+    # 旧档在猜中首位后仍用提示看了首位，续玩时须保留这次扣费。
+    path.write_text("S1|0|0|0|0|0|0|1F\n"
+                    "R1|2026-12-23 10:00|0|1|0|Ash|1F2|2|2|1:125|2:H\n", encoding="utf-8")
+    with game(directory, 40, 16) as t:
+        t.go("c1", "已恢复存档", "1      F      ·", "机会 6/8", "提示 1/2", absent=("已知 F",))
+        t.go("\x1bOS", "已知 F", "已揭示第 2 位", "机会 5/8", "提示 0/2")
+        t.go("2\r", "破译成功", "正确答案  1F2")
+        t.go("\x1b", "榜单与回放")
+    latest = (directory / "replays.txt").read_text(encoding="utf-8").splitlines()[0].split("|")
+    assert latest[0] == "R2" and [s.split(":")[1] for s in latest[9:]] == ["125", "H1", "H2", "1F2"]
+    print("PASS 点格改位、历史回填及撤销、F2 填入、含空位草稿与旧版存档续玩")
+
+
+def test_history_viewport(directory):
+    f1, f3, f4, esc = "\x1bOP", "\x1bOR", "\x1bOS", "\x1b"
+    home, pgup = "\x1b[H", "\x1b[5~"
+    with game(directory, 40, 16) as t:
+        t.go("21Ash\r125\rABC\r456\r789\rACE\rBD6\rAE0\r", "机会 1/8", "搭档", "07 AE0 ---",
+             "提示将消耗最后一次机会并结束本局")
+        x, y = locate(t, "07 AE0 ---")
+        for symbol, row in (("↑", "06 BD6 ---"), ("↓", "07 AE0 ---")):
+            at = t.frame()[y].index(symbol, x)
+            t.click(at + 1, y + 1)
+            t.expect(row)
+        t.go(f1, "玩法说明", "操作")
+        t.go(f3, "本局记录", "已用机会 7/8", "05–07/07", "07   AE0")
+        t.go(pgup, "02–04/07", "02   ABC", absent=("07   AE0",))
+        t.go(home, "01–03/07", "1 正确", "2 错位")
+        t.go("\r", "1      2      5", "Ctrl+Z 恢复草稿",
+             absent=("玩法说明", "本局记录"))
+        t.go(f3, "本局记录", "07   AE0")
+        click_label(t, "06   BD6", "B      D      6", "Ctrl+Z 恢复草稿")
+        t.go("\x1a", "07 AE0 ---", "A      E      0", absent=("Ctrl+Z 恢复草稿",))
+        t.go(f4, "机会耗尽", "正确答案  1F2", "已用 8/8", "提示 1")
+        t.go(esc, "榜单与回放")
+    replay = (directory / "replays.txt").read_text(encoding="utf-8").strip().split("|")
+    assert replay[0] == "R2" and replay[8] == "8" and replay[-1].endswith(":H2"), replay
+    print("PASS 40×16 滚动按钮与翻页、帮助页叠加 F3、回填和末次提示结算")
+
+
+def test_classic_history(directory):
+    f3, esc = "\x1bOR", "\x1b"
+    with game(directory, 40, 16) as t:
+        t.go("21Ash\r125\r/MENU\r", "榜单与回放")
+        t.go("1" + f3, "本局记录", "已猜 0 次", "候选范围 0–9", "暂无猜测记录",
+             absent=("125", "已用机会"))
+        t.go(esc, "经典猜数", "候选范围 0–9")
+        t.go("0\r9\r", "候选范围 1–8", "02 9 偏大")
+        # 前一局扩展玩法已经推进随机序列，这一局的答案是 1。
+        t.go("2\r4\r", "候选只剩 1", "04 4 偏大")
+        t.go(f3, "已猜 4 次", "候选只剩 1", "03    2", "04    4", absent=("125",))
+        click_label(t, "03    2", "Ctrl+Z 恢复草稿", "候选只剩 1")
+        t.go("1\r", "破译成功", "正确答案  1", "猜测次数  5")
+        t.go(esc, "榜单与回放")
+        t.go("42" + f3, "本局记录", "已用机会 0/8", "暂无猜测记录",
+             absent=("候选只剩", "125", "04    4"))
+        t.go(esc, "经典十六进制")
+        t.go(esc, "放弃当前回合")
+        t.go("\x1b[C\r", "榜单与回放")
+    print("PASS 经典候选范围、记录回填与扩展及经典 HEX 之间的隔离")
+
+
 def test_startup(directory):
     with game(directory, 40, 16, motion=True, intro=True) as t:
         t.click(1, 1)  # 开场画面的任意位置都能跳过。
@@ -918,7 +1025,8 @@ if __name__ == "__main__":
     for check_case in (test_challenges, test_profiles, test_arena_feedback, test_classic_feedback,
                        test_companion_and_fireworks, test_startup, test_modern_hall, test_keypad_clues,
                        test_command_palette, test_day_night, test_daylight_play, test_scenery,
-                       test_nested_menus, test_duel_lobby):
+                       test_nested_menus, test_duel_lobby, test_guess_editor, test_history_viewport,
+                       test_classic_history):
         with tempfile.TemporaryDirectory() as tmp:
             check_case(Path(tmp))
     for w, h, motion in [(40, 16, False), (88, 27, True)]:

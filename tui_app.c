@@ -284,10 +284,53 @@ static void react(TuiApp *a, ArenaReaction reaction)
     a->impact_at = reaction == REACT_IDLE || a->reduced || !a->settings.flash ? 0 : a->now;
 }
 
+int tui_input_slots(const TuiApp *a) { return a->mode == MODE_DECIMAL ? 1 : 3; }
+int tui_draft_started(const TuiApp *a) { return strpbrk(a->draft.cells, HEX_POOL) != NULL; }
+int tui_history_count(const TuiApp *a)
+{
+    return tui_base_view(a) == V_CLASSIC ? a->classic.count : a->game.history_count;
+}
+
+int tui_show_previous(const TuiApp *a)
+{
+    return a->feedback_on && !a->command_open && a->recalled_row < 0 && !tui_draft_started(a);
+}
+
+static void reset_draft(TuiApp *a)
+{
+    a->draft = (GuessDraft){ "___", 0 };
+    a->before_recall = a->draft;
+    a->recalled_row = -1;
+}
+
+static int draft_ready(const TuiApp *a)
+{
+    return strspn(a->draft.cells, HEX_POOL) >= (size_t)tui_input_slots(a);
+}
+
+static const char *checkpoint_draft(const TuiApp *a, char input[4])
+{
+    size_t length = strspn(a->draft.cells, HEX_POOL);
+    strcpy(input, a->draft.cells);
+    /* A contiguous draft fits the older format. Gaps need all three cells. */
+    if (!strpbrk(input + length, HEX_POOL)) { input[length] = '\0'; }
+    return input;
+}
+
+static void load_draft(TuiApp *a, const char *input)
+{
+    size_t length = strlen(input);
+    const char *empty;
+    memcpy(a->draft.cells, input, length);
+    empty = strchr(a->draft.cells, '_');
+    a->draft.cursor = empty ? (int)(empty - a->draft.cells) : tui_input_slots(a) - 1;
+}
+
 static void show_game(TuiApp *a, const Checkpoint *save)
 {
-    a->input[0] = a->command[0] = a->signal[0] = '\0';
-    a->command_open = a->command_length = a->input_length = 0;
+    reset_draft(a);
+    a->command[0] = a->signal[0] = '\0';
+    a->command_open = a->command_length = 0;
     a->feedback_on = a->reached_end = 0;
     a->feedback = (GuessFeedback){ 0 };
     a->hint_position = -1;
@@ -300,8 +343,7 @@ static void show_game(TuiApp *a, const Checkpoint *save)
         a->difficulty = a->game.difficulty;
         a->game.start_time = time(NULL) - save->round.result.seconds;
         a->route = save->route;
-        strcpy(a->input, save->input);
-        a->input_length = (int)strlen(a->input);
+        load_draft(a, save->input);
         if (a->game.attempts_used) {
             const ReplayStep *last = &a->game.steps[a->game.attempts_used - 1];
             /* Restore the expression with the saved marks, without a new effect or sound. */
@@ -352,7 +394,8 @@ static void resume_saved(TuiApp *a, int route)
 static void daily_checkpoint(TuiApp *a)
 {
     if (a->mode == MODE_DAILY && !a->practice && a->profile->slot && a->game.attempts_used) {
-        checkpoint_store(a->profile, PLAY_DAILY, a->day, NULL, &a->game, a->input);
+        char input[4];
+        checkpoint_store(a->profile, PLAY_DAILY, a->day, NULL, &a->game, checkpoint_draft(a, input));
     }
 }
 
@@ -376,8 +419,7 @@ static void finish_sprint(TuiApp *a)
     a->new_record = a->sprint.score > a->profile->sprint_best;
     a->board_saved = sprint_finish(a->profile, &a->sprint);
     a->cue_at = a->reached_end = a->command_open = 0;
-    a->input_length = 0;
-    a->input[0] = '\0';
+    reset_draft(a);
     react(a, a->sprint.wins ? REACT_WIN : REACT_LOSS);
     go_to(a, V_SPRINT_END, A_MENU);
     sound_play(a->sprint.wins ? FX_WIN : FX_LOSE);
@@ -387,11 +429,12 @@ static void begin_classic(TuiApp *a, Mode mode)
 {
     a->mode = mode;
     memset(&a->classic, 0, sizeof(a->classic));
+    a->classic.high = 9;
     react(a, REACT_IDLE);
     a->feedback_on = a->command_open = 0;
     a->cue_at = 0;
-    a->signal[0] = a->input[0] = '\0';
-    a->input_length = 0;
+    a->signal[0] = '\0';
+    reset_draft(a);
     a->signal_color = TC_MUTED;
     a->start_classic = 1;
     go_to(a, V_CLASSIC, A_SUBMIT);
@@ -582,8 +625,9 @@ static void update_round_result(TuiApp *a)
         if (ix == duel_first(match)) {
             /* No previous guesses, notices, selection, or pending input on the handoff. */
             a->notice_until = 0;
-            a->input[0] = a->signal[0] = '\0';
-            a->input_length = a->feedback_on = a->new_achievements = 0;
+            a->signal[0] = '\0';
+            reset_draft(a);
+            a->feedback_on = a->new_achievements = 0;
             react(a, REACT_IDLE);
             a->feedback = (GuessFeedback){ 0 };
             memset(&a->game, 0, sizeof(a->game));
@@ -698,6 +742,8 @@ static void give_hint(TuiApp *a)
         sound_play(FX_HINT);
         if (a->game.attempts_used >= a->game.max_attempts) { mark_finished(a, 0); }
         else { daily_checkpoint(a); }
+    } else if (a->game.hints_left) {
+        reject_input(a, "三位均已知 · 请提交完整密码 · 机会不变");
     } else {
         reject_input(a, a->game.max_hints ? "提示已用完 · 机会不变" : "困难模式不提供提示 · 机会不变");
     }
@@ -708,22 +754,25 @@ static void submit_expert(TuiApp *a)
     char message[128];
     ArenaReaction reaction;
     if (a->reached_end) { update_round_result(a); return; }
-    if (a->mode == MODE_LESSON && !lesson_accepts(a->game.attempts_used, a->input)) {
-        a->input_length = 0;
-        a->input[0] = 0;
+    if (a->mode == MODE_LESSON && !lesson_accepts(a->game.attempts_used, a->draft.cells)) {
+        reset_draft(a);
         reject_input(a, "按示例再试一次，不消耗机会。");
         return;
     }
+    if (!draft_ready(a)) {
+        reject_input(a, "请输入完整的 3 位密码 · 机会不变");
+        return;
+    }
     a->hint_position = -1;
-    a->feedback = game_submit_guess(&a->game, a->input);
+    a->feedback = game_submit_guess(&a->game, a->draft.cells);
     if (a->feedback.validation != VALID_OK) {
         if (a->feedback.validation == VALID_LENGTH) { reject_input(a, "请输入完整的 3 位密码 · 机会不变"); }
         else if (a->feedback.validation == VALID_DUPLICATE) { reject_input(a, "三位字符必须互不相同 · 机会不变"); }
         else { reject_input(a, "请选择 0–9 或 A–F · 机会不变"); }
         return;
     }
-    a->input_length = 0;
-    a->input[0] = '\0';
+    reset_draft(a);
+    a->scroll = 0;
     a->feedback_on = 1;
     if (a->feedback.duplicate) {
         snprintf(message, sizeof(message), "%s 已猜过 · 用 1 次机会，扣 3 分", a->feedback.guess);
@@ -743,17 +792,89 @@ static void submit_expert(TuiApp *a)
 
 static void enter_digit(TuiApp *a, int digit)
 {
-    int slots = a->view == V_CLASSIC && a->mode == MODE_DECIMAL ? 1 : 3;
+    int slots = tui_input_slots(a), i;
     if (a->reached_end || digit < 0 || digit >= 16 || (slots == 1 && digit >= 10)) { return; }
-    if (a->command_open) { a->command_open = 0; }
-    if (a->input_length < slots) {
-        a->input[a->input_length++] = HEX_POOL[digit];
-        a->input[a->input_length] = '\0';
-        a->focus = A_SUBMIT;
-        sound_play(FX_KEY);
-    } else {
-        reject_input(a, "输入已满，按回车提交或退格修改。");
+    a->command_open = 0;
+    a->draft.cells[a->draft.cursor] = HEX_POOL[digit];
+    /* Advance to the next vacant cell. With a full draft, editing is deliberate. */
+    for (i = 1; i < slots; i++) {
+        int next = (a->draft.cursor + i) % slots;
+        if (a->draft.cells[next] == '_') { a->draft.cursor = next; break; }
     }
+    a->focus = A_SUBMIT;
+    sound_play(FX_KEY);
+}
+
+static void restore_draft(TuiApp *a)
+{
+    if (a->recalled_row < 0 || a->command_open || a->reached_end) { return; }
+    a->draft = a->before_recall;
+    a->recalled_row = -1;
+    a->scroll = 0;
+    a->focus = A_SUBMIT;
+    sound_play(FX_BACK);
+}
+
+/* The F3 list counts from the top, the live panel counts back from the
+   latest turn. Fit the same absolute history index into either viewport. */
+static void keep_guess_visible(TuiApp *a, int index)
+{
+    int limit = ui_max_scroll(a);
+    int count = tui_history_count(a);
+    int first = a->view == V_STATUS ? a->scroll : limit - a->scroll;
+    int capacity = count - limit;
+    first = ui_max(index + 1 - capacity, ui_min(first, index));
+    a->scroll = a->view == V_STATUS ? first : limit - first;
+}
+
+static void recall_guess(TuiApp *a, int index)
+{
+    int classic = tui_base_view(a) == V_CLASSIC;
+    int count = tui_history_count(a);
+    const char *guess;
+    if (index < 0 || index >= count || a->reached_end || (a->command_open && a->view != V_STATUS)) { return; }
+    guess = classic ? a->classic.log[index] : a->game.history[index];
+    /* F3 can be opened through a stack of help, settings and table pages. */
+    while (a->depth) { pop_view(a); }
+    a->command_open = 0;
+    if (a->recalled_row < 0) { a->before_recall = a->draft; }
+    a->recalled_row = index;
+    a->draft = (GuessDraft){ "___", 0 };
+    memcpy(a->draft.cells, guess, (size_t)tui_input_slots(a));
+    a->draft.cursor = tui_input_slots(a) - 1;
+    keep_guess_visible(a, index);
+    a->focus = A_SUBMIT;
+    sound_play(FX_KEY);
+}
+
+static void select_cell(TuiApp *a, int position)
+{
+    if (a->command_open || a->reached_end) { return; }
+    position = ui_min(tui_input_slots(a) - 1, ui_max(0, position));
+    /* The large tiles can show the last result. Selecting a tile in that
+       preview keeps its neighbours, while typing starts a fresh guess. */
+    if (tui_show_previous(a)) {
+        int index = tui_history_count(a) - 1;
+        /* Repeated guesses are shown in the tiles but have no new history row. */
+        if (a->view == V_ARENA) {
+            while (index >= 0 && strcmp(a->game.history[index], a->feedback.guess)) { --index; }
+        }
+        recall_guess(a, index);
+    }
+    else if (position != a->draft.cursor) { sound_play(FX_MOVE); }
+    a->draft.cursor = position;
+    a->focus = A_SUBMIT;
+}
+
+static void erase_cell(TuiApp *a)
+{
+    int i = a->draft.cursor, slots = tui_input_slots(a);
+    if (!tui_draft_started(a)) { a->feedback_on = 0; return; }
+    /* Entry wraps when the user starts at the last tile, so backspace must too. */
+    while (a->draft.cells[i] == '_') { i = (i + slots - 1) % slots; }
+    a->draft.cells[i] = '_';
+    a->draft.cursor = i;
+    a->feedback_on = 0;
 }
 
 static void confirm_screen(TuiApp *a, ConfirmType reason)
@@ -838,8 +959,12 @@ static void scroll_page(TuiApp *a, int by)
         set_replay_step(a, a->replay_step + by);
         return;
     }
-    a->scroll += by;
+    /* In the arena the bottom (latest guess) is the default viewport. */
+    a->scroll += a->view == V_ARENA || a->view == V_CLASSIC ? -by : by;
     a->scroll = ui_min(ui_max_scroll(a), ui_max(0, a->scroll));
+    if (a->focus >= A_GUESS_ROW && a->focus < A_GUESS_ROW + HISTORY_MAX) {
+        a->focus = a->view == V_STATUS ? A_BACK : A_SUBMIT;
+    }
 }
 
 static void open_leaders(TuiApp *a)
@@ -868,6 +993,7 @@ static void save_round(TuiApp *a, int allow_replace)
 {
     PlayKind kind = a->mode == MODE_ROUTE ? PLAY_ROUTE : PLAY_SOLO;
     Checkpoint old;
+    char input[4];
     if (!tui_can_save(a) || a->reached_end) {
         notify(a, "仅本地玩家的单局和三关支持存档。", 1);
         return;
@@ -877,7 +1003,7 @@ static void save_round(TuiApp *a, int allow_replace)
         confirm_screen(a, CONFIRM_SAVE);
         return;
     }
-    if (!checkpoint_store(a->profile, kind, 0, &a->route, &a->game, a->input)) { return; }
+    if (!checkpoint_store(a->profile, kind, 0, &a->route, &a->game, checkpoint_draft(a, input))) { return; }
     go_home(a);
     notify(a, "进度已保存 · 按 C 续玩", 0);
     sound_play(FX_SELECT);
@@ -947,6 +1073,16 @@ static void run_action(TuiApp *a, int action)
     }
     if (action >= A_DIGIT && action < A_DIGIT + 16 && (a->view == V_ARENA || a->view == V_CLASSIC)) {
         enter_digit(a, action - A_DIGIT);
+        return;
+    }
+    if (action >= A_CELL && action < A_CELL + tui_input_slots(a) &&
+        (a->view == V_ARENA || a->view == V_CLASSIC)) {
+        select_cell(a, action - A_CELL);
+        return;
+    }
+    if (action >= A_GUESS_ROW && action < A_GUESS_ROW + HISTORY_MAX &&
+        (a->view == V_ARENA || a->view == V_CLASSIC || a->view == V_STATUS)) {
+        recall_guess(a, action - A_GUESS_ROW);
         return;
     }
     if (action >= A_TAB && action < A_TAB + 3 && a->view == V_HELP) {
@@ -1080,8 +1216,13 @@ static void run_action(TuiApp *a, int action)
             while (a->depth) { pop_view(a); }
             if (a->view == V_ARENA || a->view == V_CLASSIC) { enter_digit(a, a->table_hex); }
             break;
-        case A_STATUS:
-            if (tui_base_view(a) == V_ARENA) { overlay(a, V_STATUS, A_BACK); sound_play(FX_SELECT); }
+        case A_STATUS: case A_HISTORY_OPEN:
+            if (tui_base_view(a) == V_ARENA || tui_base_view(a) == V_CLASSIC) {
+                if (overlay(a, V_STATUS, A_BACK) && a->view == V_STATUS) {
+                    a->scroll = ui_max_scroll(a);
+                }
+                sound_play(FX_SELECT);
+            }
             break;
         case A_SETTINGS: overlay(a, V_SETTINGS, A_MUSIC); sound_play(FX_SELECT); break;
         case A_MUSIC: case A_EFFECTS: case A_MOTION: case A_VOL_DOWN: case A_VOL_UP: case A_FLASH:
@@ -1101,7 +1242,7 @@ static void run_action(TuiApp *a, int action)
         case A_SUBMIT:
             if (a->view == V_CLASSIC) {
                 int required = a->mode == MODE_DECIMAL ? 1 : 3;
-                if (a->input_length == required) { a->classic.ready = 1; sound_play(FX_SEND); }
+                if (draft_ready(a)) { a->classic.ready = 1; sound_play(FX_SEND); }
                 else { reject_input(a, required == 1 ? "请选择一个数字" : "需要输入三位十六进制字符"); }
             } else if (a->view == V_ARENA) {
                 if (a->command_open) { submit_command(a); }
@@ -1113,7 +1254,7 @@ static void run_action(TuiApp *a, int action)
             if (a->command_open) {
                 if (a->command_length > 0) { a->command[--a->command_length] = '\0'; }
                 else { a->command_open = 0; }
-            } else if (a->input_length > 0) { a->input[--a->input_length] = '\0'; }
+            } else { erase_cell(a); }
             a->focus = A_SUBMIT;
             sound_play(FX_BACK);
             break;
@@ -1123,8 +1264,8 @@ static void run_action(TuiApp *a, int action)
                 a->command_length = 0;
                 a->command[0] = '\0';
             } else {
-                a->input_length = 0;
-                a->input[0] = '\0';
+                reset_draft(a);
+                a->feedback_on = 0;
             }
             a->focus = A_SUBMIT;
             sound_play(FX_BACK);
@@ -1137,6 +1278,7 @@ static void run_action(TuiApp *a, int action)
             a->command[0] = '\0';
             a->focus = A_SUBMIT;
             break;
+        case A_RESTORE_DRAFT: restore_draft(a); break;
         case A_SCROLL_UP: scroll_page(a, -1); break;
         case A_SCROLL_DOWN: scroll_page(a, 1); break;
         default: break;
@@ -1226,6 +1368,18 @@ static void keyboard(TuiApp *a, TcEvent event)
         run_action(a, key == VK_LEFT ? A_PREV_BOARD : A_NEXT_BOARD);
         return;
     }
+    if (a->view == V_STATUS && (key == VK_UP || key == VK_DOWN || key == VK_HOME || key == VK_END)) {
+        int count = tui_history_count(a);
+        int row = a->focus - A_GUESS_ROW;
+        if (!count) { return; }
+        if (key == VK_HOME || key == VK_END) { row = key == VK_HOME ? 0 : count - 1; }
+        else if (row < 0 || row >= count) { row = key == VK_UP ? count - 1 : 0; }
+        else { row = ui_max(0, ui_min(count - 1, row + (key == VK_UP ? -1 : 1))); }
+        if (a->focus != A_GUESS_ROW + row) { sound_play(FX_MOVE); }
+        a->focus = A_GUESS_ROW + row;
+        keep_guess_visible(a, row);
+        return;
+    }
     if (a->view == V_ARCHIVE && (key == VK_UP || key == VK_DOWN)) {
         int index = a->focus >= A_RECORD ? a->focus - A_RECORD : a->scroll;
         select_record(a, index + (key == VK_UP ? -1 : 1));
@@ -1254,6 +1408,11 @@ static void keyboard(TuiApp *a, TcEvent event)
         sound_play(FX_MOVE);
         return;
     }
+    if (a->view == V_TABLE && key == VK_RETURN && a->focus == A_TABLE_DIGIT + a->table_hex &&
+        (tui_base_view(a) == V_ARENA || (tui_base_view(a) == V_CLASSIC && (a->mode != MODE_DECIMAL || a->table_hex < 10)))) {
+        run_action(a, A_TABLE_INSERT);
+        return;
+    }
     if (a->view == V_SETTINGS && (ch == '+' || ch == '-' || ch == '=')) {
         run_action(a, ch == '-' ? A_VOL_DOWN : A_VOL_UP);
         return;
@@ -1263,11 +1422,33 @@ static void keyboard(TuiApp *a, TcEvent event)
         if (key == VK_BACK) { run_action(a, A_ERASE); return; }
         if (key == VK_DELETE || (event.control && key == 'U')) { run_action(a, A_CLEAR); return; }
         if (ch == '/' && a->view == V_ARENA) { run_action(a, A_COMMANDS); return; }
+        if (!a->command_open) {
+            if (event.control && key == 'Z') { restore_draft(a); return; }
+            if (a->focus == A_SUBMIT) {
+                if (key == VK_LEFT || key == VK_RIGHT || key == VK_HOME || key == VK_END) {
+                    int next = key == VK_HOME ? 0 : key == VK_END ? tui_input_slots(a) - 1 :
+                               a->draft.cursor + (key == VK_LEFT ? -1 : 1);
+                    select_cell(a, next);
+                    return;
+                }
+                if (key == VK_UP || key == VK_DOWN) {
+                    int count = tui_history_count(a);
+                    if (a->recalled_row < 0) {
+                        if (key == VK_UP) { recall_guess(a, count - 1); }
+                    } else if (key == VK_DOWN && a->recalled_row == count - 1) {
+                        restore_draft(a);
+                    } else {
+                        recall_guess(a, a->recalled_row + (key == VK_UP ? -1 : 1));
+                    }
+                    return;
+                }
+            }
+        }
         if (ch > 32 && ch < 127) {
             int digit = hex_value((char)ch);
             char letter = (char)toupper((unsigned char)ch);
             if (a->view == V_ARENA && ((letter >= 'A' && letter <= 'Z' && a->command_open) ||
-                (!a->input_length && !a->command_open && strchr("HTSRM", letter)))) {
+                (!tui_draft_started(a) && !a->command_open && strchr("HTSRM", letter)))) {
                 if (!a->command_open) { run_action(a, A_COMMANDS); }
                 if (a->command_length + 1 < (int)sizeof(a->command)) {
                     a->command[a->command_length++] = letter;
@@ -1287,7 +1468,12 @@ static void keyboard(TuiApp *a, TcEvent event)
         run_action(a, a->focus);
         return;
     }
-    if (key == VK_PRIOR || key == VK_NEXT) { scroll_page(a, key == VK_PRIOR ? -4 : 4); return; }
+    if (key == VK_PRIOR || key == VK_NEXT) {
+        int page = a->view == V_ARENA || a->view == V_CLASSIC || a->view == V_STATUS ?
+                   ui_max(1, tui_history_count(a) - ui_max_scroll(a)) : 4;
+        scroll_page(a, key == VK_PRIOR ? -page : page);
+        return;
+    }
     focus = a->focus;
     if (key == VK_TAB) { focus = tc_focus_step(focus, 0, 0, event.shift ? -1 : 1); }
     else if (key == VK_LEFT) { focus = tc_focus_step(focus, -1, 0, 0); }
@@ -1320,7 +1506,7 @@ static void update_time(TuiApp *a)
         case V_ARENA:
             scene = a->game.max_attempts - a->game.attempts_used <= 2 ? SOUND_ALERT : SOUND_ARENA;
             break;
-        case V_CLASSIC: scene = a->classic.used >= 5 ? SOUND_ALERT : SOUND_ARENA; break;
+        case V_CLASSIC: scene = a->mode == MODE_CLASSIC_HEX && a->classic.used >= 5 ? SOUND_ALERT : SOUND_ARENA; break;
         case V_ROUND: case V_DUEL_END: case V_CLASSIC_END: case V_SPRINT_END: case V_EXIT: scene = SOUND_RESULT; break;
         case V_HANDOFF: scene = SOUND_HANDOFF; break;
         default: scene = SOUND_HALL; break;
@@ -1346,6 +1532,9 @@ static void app_step(TuiApp *a)
         if (!tc_begin(a->focus)) { a->quitting = 1; return; }
         a->scroll = ui_min(ui_max_scroll(a), a->scroll);
         if (a->view == V_ARCHIVE && a->focus >= A_RECORD) { select_record(a, a->focus - A_RECORD); }
+        if (a->focus >= A_GUESS_ROW && a->focus < A_GUESS_ROW + HISTORY_MAX) {
+            keep_guess_visible(a, a->focus - A_GUESS_ROW);
+        }
         tui_draw(a);
         tc_present();
         a->dirty = 0;
@@ -1401,13 +1590,18 @@ static void classic_write(void *context, const char *line)
     }
     if (strstr(line, "猜对了！")) {
         r->won = 1;
-        if (a->mode == MODE_DECIMAL) { snprintf(r->secret, sizeof(r->secret), "%s", r->entry); }
+        if (a->mode == MODE_DECIMAL) {
+            snprintf(r->secret, sizeof(r->secret), "%s", r->entry);
+            r->low = r->high = r->entry[0] - '0';
+        }
     } else if (strstr(line, "太大了！")) {
         r->previous = -1;
+        r->high = ui_min(r->high, r->entry[0] - '0' - 1);
         mark_signal(a, "太大了 · 往小一点猜", TC_DANGER, REACT_MISS);
         sound_play(FX_MISS);
     } else if (strstr(line, "太小了！")) {
         r->previous = 1;
+        r->low = ui_max(r->low, r->entry[0] - '0' + 1);
         mark_signal(a, "太小了 · 往大一点猜", TC_DANGER, REACT_MISS);
         sound_play(FX_MISS);
     } else if ((p = strstr(line, "你有 ")) && sscanf(p, "你有 %d", &result) == 1) {
@@ -1426,6 +1620,7 @@ static void classic_write(void *context, const char *line)
         } else { r->count++; }
         memcpy(r->log[index], r->entry, sizeof(r->entry));
         r->log_info[index] = r->won ? 3 : a->mode == MODE_DECIMAL ? r->previous : r->exact;
+        a->feedback_on = 1;
         r->pending = 0;
     }
 }
@@ -1439,14 +1634,14 @@ static int classic_read(void *context, int is_hex, char guess[4])
     while (!a->classic.ready && !a->quitting && !a->classic.cancelled) { app_step(a); }
     if (a->quitting || a->classic.cancelled) { return 0; }
     memset(guess, 0, 4);
-    memcpy(guess, a->input, (size_t)a->input_length);
+    memcpy(guess, a->draft.cells, (size_t)tui_input_slots(a));
     memcpy(a->classic.entry, guess, 4);
     a->classic.used++;
     a->classic.previous = 0;
     a->classic.exact = -1;
     a->classic.pending = 1;
-    a->input_length = 0;
-    a->input[0] = '\0';
+    reset_draft(a);
+    a->scroll = 0;
     return 1;
 }
 
@@ -1456,6 +1651,7 @@ int tui_run(Profile *profile, int *profile_loaded, unsigned options)
     static const ClassicIO classic_io = { classic_write, classic_read };
     if (!tc_open()) { return 0; }
     memset(&a, 0, sizeof(a));
+    reset_draft(&a);
     a.profile = profile;
     a.profile_loaded = profile_loaded;
     a.now = tc_now();

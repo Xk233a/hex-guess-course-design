@@ -519,37 +519,52 @@ GuessFeedback game_submit_guess(GameState *state, const char *raw)
     return feedback;
 }
 
-int reveal_next_hint(GameState *state, int *position_out, char *character_out)
+int game_known_positions(const GameState *state, int steps, char known[4])
 {
-    int i;
-    if (state->hints_left <= 0 || state->attempts_used >= state->max_attempts) {
-        return 0;
-    }
-    for (i = 0; i < 3; i++) {
-        if (!state->hint_revealed[i]) {
-            state->hint_revealed[i] = 1;
-            state->hints_left--;
-            state->hints_used++;
-            spend_attempt(state)->hint_position = i + 1;
-            if (position_out != NULL) {
-                *position_out = i;
-            }
-            if (character_out != NULL) {
-                *character_out = state->secret[i];
-            }
-            return 1;
+    int i, pos, count = 0;
+    memcpy(known, "___", 4);
+    for (i = 0; i < steps && i < state->attempts_used; ++i) {
+        const ReplayStep *s = &state->steps[i];
+        for (pos = 0; pos < 3; ++pos) {
+            if (s->hint_position == pos + 1) { known[pos] = state->secret[pos]; }
+            else if (s->marks[pos] == '+') { known[pos] = s->guess[pos]; }
         }
     }
-    state->hints_left = 0;
-    return 0;
+    for (pos = 0; pos < 3; ++pos) { count += known[pos] != '_'; }
+    return count;
+}
+
+/* Replay the actual choice, including hints wasted under the old rules. */
+int game_record_hint(GameState *state, int position)
+{
+    if (position < 0 || position >= 3 || state->hint_revealed[position] ||
+        state->hints_left <= 0 || state->attempts_used >= state->max_attempts) {
+        return 0;
+    }
+    state->hint_revealed[position] = 1;
+    state->hints_left--;
+    state->hints_used++;
+    spend_attempt(state)->hint_position = position + 1;
+    return 1;
+}
+
+int reveal_next_hint(GameState *state, int *position_out, char *character_out)
+{
+    char known[4];
+    int pos;
+    game_known_positions(state, state->attempts_used, known);
+    for (pos = 0; pos < 3 && known[pos] != '_'; ++pos) { }
+    if (!game_record_hint(state, pos)) { return 0; }
+    if (position_out) { *position_out = pos; }
+    if (character_out) { *character_out = state->secret[pos]; }
+    return 1;
 }
 
 static void format_secret_pattern(const GameState *state, char out[16])
 {
-    char a = state->hint_revealed[0] ? state->secret[0] : '_';
-    char b = state->hint_revealed[1] ? state->secret[1] : '_';
-    char c = state->hint_revealed[2] ? state->secret[2] : '_';
-    snprintf(out, 16, "[%c] [%c] [%c]", a, b, c);
+    char known[4];
+    game_known_positions(state, state->attempts_used, known);
+    snprintf(out, 16, "[%c] [%c] [%c]", known[0], known[1], known[2]);
 }
 
 static void format_life_bar(const GameState *state, char *out, size_t out_size)
@@ -694,7 +709,7 @@ static void print_main_help(void)
     printf("  反馈包含：位置和字符都正确的数量，以及字符正确但位置错误的数量。\n");
     printf("  历史标记：+ 位置正确，o 字符正确但位置错误，- 字符不在密码中。\n");
     printf("三、对局内指令\n");
-    printf("  HINT   消耗 1 次机会，揭示一个尚未揭示的密码位。\n");
+    printf("  HINT   消耗 1 次机会，揭示从左数第一个未知位，自动跳过已经猜对的位置。\n");
     printf("         简单模式每局 2 次提示；困难模式不提供提示，输入 HINT 不消耗机会。\n");
     printf("  HELP   查看游戏内指令说明，不改变状态。\n");
     printf("  TABLE  查看十六进制对照表，不改变状态。\n");
@@ -755,7 +770,7 @@ static void print_life_and_pattern(const GameState *state)
     if (state->max_hints == 0) {
         printf("生命条: %s    当前难度: %s（不提供提示）\n", bar, difficulty_name(state->difficulty));
     } else {
-        printf("生命条: %s    提示位置: %s    剩余提示: %d\n",
+        printf("生命条: %s    已知位置: %s    剩余提示: %d\n",
                bar, pattern, state->hints_left);
     }
     printf("  CODE MASK: [%s]    EXCLUDED: %s\n", pattern,
@@ -823,7 +838,7 @@ static void print_game_status(const GameState *state)
         printf("  剩余提示: %d        已用提示: %d\n", state->hints_left, state->hints_used);
     }
     printf("  重复猜测: %d 次     已用时: %ld 秒\n", state->duplicate_count, elapsed);
-    printf("  提示位置: %s\n", pattern);
+    printf("  已知位置: %s\n", pattern);
     print_excluded_chars(state);
     print_history_table(state);
     print_footer("STATUS LOCKED  /  状态页不会改变对局进度");
@@ -1252,6 +1267,12 @@ static RoundResult play_expert_round(const char *player_name, const char *title,
         if (kind == PLAY_DAILY && !practice && run.owner->slot && state.attempts_used) {
             checkpoint_store(run.owner, kind, number, NULL, &state, "");
         }
+        if (state.hints_left && state.attempts_used == state.max_attempts - 1) {
+            char known[4];
+            if (game_known_positions(&state, state.attempts_used, known) < 3) {
+                puts("最后一次机会，使用提示会结束本局。");
+            }
+        }
         printf("\n[第 %d 次有效机会] 输入三位密码或指令: ", state.attempts_used + 1);
         if (run.sprint) {
             putchar('\n');
@@ -1324,6 +1345,8 @@ static RoundResult play_expert_round(const char *player_name, const char *title,
                 }
             } else if (state.max_hints == 0) {
                 printf("困难模式不提供提示，本次操作不消耗机会。\n");
+            } else if (state.hints_left) {
+                puts("三位均已知，请提交完整密码。本次操作不消耗机会。");
             } else {
                 printf("提示次数已用完，本次操作不消耗机会。\n");
             }
@@ -1812,7 +1835,18 @@ static int run_selftest(void)
                         "hint beyond limit does not consume an attempt");
         format_secret_pattern(&state, pattern);
         check_condition(strcmp(pattern, "[1] [F] [_]") == 0,
-                        "secret pattern reveals only hinted positions");
+                        "hinted positions appear in the known pattern");
+        game_state_init(&state, DIFFICULTY_EASY);
+        strcpy(state.secret, "1F2");
+        game_submit_guess(&state, "125");
+        check_condition(reveal_next_hint(&state, &position, &character) && position == 1 && character == 'F',
+                        "skip the exact hit, a misplaced character does not lock a slot");
+        game_submit_guess(&state, "AB2");
+        check_condition(!reveal_next_hint(&state, NULL, NULL) && state.hints_left == 1 &&
+                        state.attempts_used == 3 && state.hints_used == 1,
+                        "all positions known, no charge and no automatic win");
+        game_known_positions(&state, 1, pattern);
+        check_condition(!strcmp(pattern, "1__"), "a replay cannot disclose future clues");
     }
 
     {

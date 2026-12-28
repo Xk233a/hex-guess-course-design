@@ -244,18 +244,20 @@ void replay_step_text(const Replay *r, int index, char *text, size_t size)
     }
 }
 
-/* R1|stamp|kind|level or round|difficulty|name|secret|seconds|count|sec:guess|sec:H
+/* R2|stamp|kind|level or round|difficulty|name|secret|seconds|count|sec:guess|sec:H2
    The name is the same sanitized UTF-8 used by profiles. A count makes a torn
    last record detectable. Feedback, duplicates and scores come from the rules. */
 static int write_replay(FILE *file, const Replay *r)
 {
     int i;
-    if (fprintf(file, "R1|%s|%d|%d|%d|%s|%s|%d|%d", r->stamp, (int)r->kind, r->number,
+    if (fprintf(file, "R2|%s|%d|%d|%d|%s|%s|%d|%d", r->stamp, (int)r->kind, r->number,
                 (int)r->game.difficulty, r->name, r->game.secret, r->result.seconds,
                 r->game.attempts_used) < 0) { return 0; }
     for (i = 0; i < r->game.attempts_used; i++) {
         const ReplayStep *s = &r->game.steps[i];
-        if (fprintf(file, "|%d:%s", s->seconds, s->hint_position ? "H" : s->guess) < 0) { return 0; }
+        if (s->hint_position) {
+            if (fprintf(file, "|%d:H%d", s->seconds, s->hint_position) < 0) { return 0; }
+        } else if (fprintf(file, "|%d:%s", s->seconds, s->guess) < 0) { return 0; }
     }
     return fputc('\n', file) != EOF;
 }
@@ -291,7 +293,8 @@ static int parse_round(char *line, Replay *r, int unfinished)
         next = strchr(line, '|');
         if (next) { *next = '\0'; line = next + 1; }
     } while (next);
-    if (n < 9 || strcmp(field[0], "R1") || !valid_stamp(field[1]) ||
+    int legacy = !strcmp(field[0], "R1");
+    if (n < 9 || (!legacy && strcmp(field[0], "R2")) || !valid_stamp(field[1]) ||
         !read_number(field[2], &kind) || kind > PLAY_SPRINT ||
         !read_number(field[3], &r->number) || r->number < 1 ||
         (kind == PLAY_ROUTE && r->number > 3) ||
@@ -314,8 +317,10 @@ static int parse_round(char *line, Replay *r, int unfinished)
         if (won || !action) { return 0; }
         *action++ = '\0';
         if (!read_number(field[9 + i], &elapsed) || elapsed < previous || elapsed > seconds) { return 0; }
-        if (!strcmp(action, "H")) {
-            if (!reveal_next_hint(g, NULL, NULL)) { return 0; }
+        if (action[0] == 'H') {
+            /* R1 always spent its first hint on slot one, then slot two. */
+            if (legacy ? action[1] != 0 : (action[1] < '1' || action[1] > '3' || action[2])) { return 0; }
+            if (!game_record_hint(g, legacy ? g->hints_used : action[1] - '1')) { return 0; }
         } else {
             GuessFeedback feedback = game_submit_guess(g, action);
             if (feedback.validation != VALID_OK) { return 0; }
@@ -413,7 +418,8 @@ int checkpoint_store(const Profile *p, PlayKind kind, int day, const Route *rout
                    kind == PLAY_DAILY ? day : kind == PLAY_ROUTE ? route->level : 1);
     file = storage_stage(path);
     if (file) {
-        int ok = fprintf(file, "S1|%d|%d|%d|%d|%d|%d|%s\n", meta.revives, meta.score, meta.attempts,
+        const char *version = strchr(input, '_') ? "S2" : "S1";
+        int ok = fprintf(file, "%s|%d|%d|%d|%d|%d|%d|%s\n", version, meta.revives, meta.score, meta.attempts,
                          meta.hints, meta.duplicates, meta.seconds, input) >= 0 && write_replay(file, &record);
         if (storage_commit(path, file, ok)) { return 1; }
     }
@@ -425,8 +431,8 @@ static int parse_progress(char *line, Checkpoint *save)
 {
     Route *r = &save->route;
     int *values[] = { &r->revives, &r->score, &r->attempts, &r->hints, &r->duplicates, &r->seconds };
-    int i;
-    if (strncmp(line, "S1|", 3)) { return 0; }
+    int i, gaps = !strncmp(line, "S2|", 3);
+    if (!gaps && strncmp(line, "S1|", 3)) { return 0; }
     line += 3;
     for (i = 0; i < 6; i++) {
         char *end = strchr(line, '|');
@@ -435,7 +441,12 @@ static int parse_progress(char *line, Checkpoint *save)
         if (!read_number(line, values[i])) { return 0; }
         line = end + 1;
     }
-    if (strlen(line) > 3 || line[strspn(line, HEX_POOL)]) { return 0; }
+    if (gaps) {
+        if (strlen(line) != 3) { return 0; }
+        for (i = 0; i < 3; i++) {
+            if (line[i] != '_' && !strchr(HEX_POOL, line[i])) { return 0; }
+        }
+    } else if (strlen(line) > 3 || line[strspn(line, HEX_POOL)]) { return 0; }
     strcpy(save->input, line);
     return 1;
 }
